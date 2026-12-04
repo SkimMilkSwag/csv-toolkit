@@ -3,7 +3,8 @@
 A small toolkit for cleaning and summarising CSV files with pandas. Handles the
 annoying real-world cases: dropping mostly-null rows, coercing strings like
 `$1,234` into numbers, deduping, per-column type profiling, and printing a
-compact summary, spread (min/q25/median/q75/max), or Tukey IQR outlier report.
+compact summary, spread (min/q25/median/q75/max), Tukey IQR outlier report,
+or per-column ASCII histogram.
 
 ## Install
 
@@ -46,6 +47,13 @@ csvtool categories data.csv --column region --max 10
 # -n controls how many to report, default 5)
 csvtool top data.csv --column status
 csvtool top data.csv --column status -n 3 --out reports/top.json
+
+# Per-numeric-column ASCII histogram (fixed-width bins): one section per
+# column with range/count/# bars, scaled so the busiest bin fills --width
+# columns; --json emits bin edges and counts instead of the bars
+csvtool hist data.csv
+csvtool hist data.csv --columns price qty --bins 20 --width 60
+csvtool hist data.csv --json --out reports/hist.json
 
 # Per-numeric-column Tukey IQR outlier report: q1 - k*iqr / q3 + k*iqr fences,
 # count and rate of values outside the fences (nulls skipped; --columns
