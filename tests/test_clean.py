@@ -1015,3 +1015,147 @@ def test_correlate_cli_end_to_end(tmp_path, capsys):
     assert capsys.readouterr().out == ""
     filed = json.load(open(out_path))
     assert filed["a"]["b"] == 1.0
+
+
+def test_hist_uniform_column_full_coverage():
+    from csvtool.stats import hist
+
+    df = pd.DataFrame({"a": list(range(1, 11))})
+    h = hist(df)
+    assert set(h) == {"a"}
+    entry = h["a"]
+    # every value lands in exactly one bin; total count equals the column size
+    assert sum(entry["counts"]) == 10
+    # fixed-width bins: min + n*width == max and edges are monotonic
+    assert entry["min"] == 1.0 and entry["max"] == 10.0
+    assert abs((entry["edges"][1] - entry["edges"][0]) * 10 - (9.0)) < 1e-6
+    assert entry["width"] == round(9 / 10, 4)
+    assert len(entry["edges"]) == 11 and len(entry["counts"]) == 10
+    for lo, hi in zip(entry["edges"], entry["edges"][1:]):
+        assert lo <= hi
+
+
+def test_hist_default_bins_and_non_numeric_omitted():
+    from csvtool.stats import hist
+
+    df = pd.DataFrame({"x": [0.5, 1.5, 2.5], "name": ["a", "b", "c"]})
+    h = hist(df)
+    assert set(h) == {"x"}  # non-numeric columns are skipped by default
+    assert len(h["x"]["counts"]) == 10  # default bins=10
+
+
+def test_hist_nulls_skipped_from_counts():
+    from csvtool.stats import hist
+
+    df = pd.DataFrame({"v": [1.0, None, 5.0, None, 9.0]})
+    h = hist(df)["v"]
+    assert sum(h["counts"]) == 3
+    assert h["min"] == 1.0 and h["max"] == 9.0
+
+
+def test_hist_all_null_column_reports_none():
+    from csvtool.stats import hist
+
+    df = pd.DataFrame({"n": [None, None]})
+    h = hist(df, columns=["n"])["n"]  # named explicitly -> the all-null note shape
+    assert h == {"min": None, "max": None, "width": None, "edges": [], "counts": []}
+
+
+def test_hist_constant_column_single_bin():
+    from csvtool.stats import hist
+
+    df = pd.DataFrame({"c": [7, 7, 7, 7]})
+    h = hist(df)["c"]
+    assert h["min"] == 7.0 and h["max"] == 7.0
+    assert h["width"] == 0.0
+    assert h["counts"] == [4]  # one bin, every observation in it
+
+
+def test_hist_columns_restricts_and_skips_non_numeric():
+    from csvtool.stats import hist
+
+    df = pd.DataFrame({"a": [1, 2], "b": [3, 4], "txt": ["x", "y"]})
+    h = hist(df, columns=["a", "txt", "missing"])
+    assert set(h) == {"a"}
+
+
+def test_hist_bins_below_one_raises():
+    from csvtool.stats import hist
+
+    with pytest.raises(ValueError):
+        hist(pd.DataFrame({"a": [1, 2]}), bins=0)
+
+
+def test_hist_float_width_no_residue_drops():
+    from csvtool.stats import hist
+
+    # 0.1-width bins: floating point makes (max - min)/bins inexact; the
+    # max value must still land in the final bin, not fall through
+    df = pd.DataFrame({"p": [i * 0.1 for i in range(11)]})
+    h = hist(df)["p"]
+    assert sum(h["counts"]) == 11
+    assert h["counts"][-1] >= 1
+
+
+def test_render_hist_ascii_bars_and_scaling():
+    from csvtool.stats import render_hist
+
+    df = pd.DataFrame({"a": [1, 1, 1, 2, 3]})
+    text = render_hist(df, bins=3, width=10)
+    lines = [ln.rstrip() for ln in text.splitlines() if ln.strip()]
+    assert lines[0].startswith("a  [")  # header carries min/max
+    # the busiest bin fills exactly `width` bars; others scale down from it
+    rows = [ln.rstrip() for ln in lines[1:] if "|" in ln]
+    bars = [ln.rsplit("|", 1)[1].strip() for ln in rows]
+    assert max(len(b) for b in bars) == 10
+    # counts sit between the range label (with its inner spaces) and the |
+    counts = [int(ln.split("|")[0].strip().rsplit(" ", 1)[-1]) for ln in rows]
+    assert sum(counts) == 5
+
+
+def test_render_hist_constant_and_all_null_notes():
+    from csvtool.stats import render_hist
+
+    text = render_hist(pd.DataFrame({"c": [3, 3], "n": [None, None]}), columns=["c", "n"])
+    assert "[3]" in text
+    assert "n: (all null)" in text
+
+
+def test_hist_cli_end_to_end(tmp_path, capsys):
+    from csvtool.cli import main
+
+    f = tmp_path / "data.csv"
+    f.write_text("a,b\n1,x\n2,y\n3,z\n4,w\n5,v\n")
+    main(["hist", str(f)])
+    out = capsys.readouterr().out
+    # a is the only numeric column; bars are printed, b is absent
+    assert "a  [" in out and "#" in out and "b" not in out
+
+    # --json emits edges/counts instead of ASCII bars
+    main(["hist", str(f), "--json"])
+    payload = json.loads(capsys.readouterr().out)
+    assert set(payload) == {"a"}
+    assert sum(payload["a"]["counts"]) == 5
+
+    # --columns restricts; --out files the report, stdout stays empty
+    out_path = str(tmp_path / "hist.txt")
+    main(["hist", str(f), "--columns", "a", "--out", out_path])
+    assert capsys.readouterr().out == ""
+    assert open(out_path).read() != ""
+
+    # --bins changes the bin count
+    main(["hist", str(f), "--json", "--bins", "2"])
+    payload = json.loads(capsys.readouterr().out)
+    assert len(payload["a"]["counts"]) == 2 and len(payload["a"]["edges"]) == 3
+
+
+def test_hist_cli_json_out_file(tmp_path, capsys):
+    from csvtool.cli import main
+
+    f = tmp_path / "data.csv"
+    f.write_text("v\n1\n2\n3\n")
+    out_path = str(tmp_path / "h.json")
+    main(["hist", str(f), "--json", "--out", out_path])
+    assert capsys.readouterr().out == ""
+    filed = json.load(open(out_path))
+    assert sum(filed["v"]["counts"]) == 3
