@@ -5,7 +5,7 @@ import os
 import sys
 
 from .clean import load, drop_null_rows, coerce_numbers, dedupe, sample
-from .stats import summary, profile, flag_sparse_columns, drop_const_columns, spread, outlier, categories, top, correlate
+from .stats import summary, profile, flag_sparse_columns, drop_const_columns, spread, outlier, categories, top, correlate, hist, render_hist
 
 
 def _emit(payload: str, out: str | None) -> None:
@@ -119,6 +119,20 @@ def main(argv=None):
                     help="write the report to PATH (.json pretty-prints; other extensions pass through) "
                          "instead of printing it")
 
+    ht = sub.add_parser("hist", help="per-numeric-column ASCII histogram (fixed-width bins)")
+    ht.add_argument("file")
+    ht.add_argument("--columns", nargs="+", metavar="COL",
+                    help="restrict the report to these columns (default: all numeric columns)")
+    ht.add_argument("--bins", type=int, default=10, metavar="N",
+                    help="number of fixed-width bins per column (default 10)")
+    ht.add_argument("--width", type=int, default=40, metavar="N",
+                    help="bar length in # characters for the busiest bin (default 40)")
+    ht.add_argument("--json", action="store_true",
+                    help="emit bin edges and counts as JSON instead of the ASCII bars")
+    ht.add_argument("--out", metavar="PATH", default=None,
+                    help="write the report to PATH (.json pretty-prints; other extensions pass through) "
+                         "instead of printing it")
+
     args = p.parse_args(argv)
     if args.cmd == "summary":
         df = load(args.file)
@@ -164,6 +178,12 @@ def main(argv=None):
     elif args.cmd == "top":
         df = load(args.file)
         _emit(_json_payload(top(df, args.column, args.n)), args.out)
+    elif args.cmd == "hist":
+        df = load(args.file)
+        if args.json:
+            _emit(_json_payload(hist(df, args.columns, args.bins)), args.out)
+        else:
+            _emit(render_hist(df, args.columns, args.bins, args.width), args.out)
     else:
         p.print_help()
 

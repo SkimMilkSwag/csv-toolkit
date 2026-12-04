@@ -281,3 +281,168 @@ def flag_sparse_columns(df: pd.DataFrame, null_frac_threshold: float = 0.5) -> l
             )
     flags.sort(key=lambda f: f["null_rate"], reverse=True)
     return flags
+
+
+def _numeric_columns(df: pd.DataFrame, columns: list | None) -> list:
+    """Resolve ``columns`` (or the numeric default) to reportable column names.
+
+    By default only numeric-dtype columns are reported, matching
+    :func:`spread`. When columns are named explicitly, an all-null column
+    is still included — it has no bars to draw, but a caller that asked for
+    it by name gets the ``all null`` note rather than silence. Named
+    non-numeric columns with values (or unknown names) are skipped.
+    """
+    if columns is None:
+        return [c for c in df.columns if pd.api.types.is_numeric_dtype(df[c])]
+    out = []
+    for c in columns:
+        if c not in df.columns:
+            continue
+        if pd.api.types.is_numeric_dtype(df[c]) or len(df[c].dropna()) == 0:
+            out.append(c)
+    return out
+
+
+def _histogram_bins(s: pd.Series, bins: int) -> tuple[float, float, list]:
+    """Return ``(min, width, edges)`` for fixed-width ``bins`` covering ``s``.
+
+    Edges run from the column's minimum in steps of a single fixed width;
+    the last edge is the maximum exactly, so every non-null value falls in
+    some bin and the final bin absorbs any rounding residue when
+    ``(max - min) / bins`` isn't exact. A constant column (min == max) is
+    special-cased by the caller before this runs.
+    """
+    lo, hi = float(s.min()), float(s.max())
+    width = (hi - lo) / bins
+    return lo, width, [lo + i * width for i in range(bins)] + [hi]
+
+
+def _histogram_counts(values: list, edges: list) -> list:
+    """Count values into half-open ``[edge_i, edge_{i+1})`` bins.
+
+    Values land by index arithmetic (offset from the first edge divided by
+    the width), clamped to the last bin — which is treated as closed so the
+    maximum value isn't dropped by floating-point residue at the final edge.
+    """
+    n = len(edges) - 1
+    counts = [0] * n
+    for x in values:
+        idx = min(int((x - edges[0]) / (edges[1] - edges[0])), n - 1)
+        counts[idx] += 1
+    return counts
+
+
+def _fmt_edge(edge: float) -> str:
+    """Render a bin edge with just enough precision to stay stable.
+
+    Edges are formatted to four decimals (the same rounding the rest of the
+    toolkit uses for floats), which keeps a column's edges aligned even when
+    the raw width has a long binary expansion — 0.1-ish widths included.
+    """
+    text = f"{edge:.4f}".rstrip("0").rstrip(".")
+    return text if text else "0"
+
+
+def _bin_rows(edges: list, counts: list, scale: float) -> list:
+    """One text row per bin: fixed-width range label, count, and a ``#`` bar.
+
+    The label is the half-open bin range (the last bin is closed so the
+    maximum value visibly belongs to it), left-aligned in a fixed column so
+    every row lines up regardless of how wide the numbers are. The bar has
+    one ``#`` per ``scale`` observations, rounded; empty bins print an empty
+    bar after the ``|``. A zero-width (constant) bin prints a single value
+    instead of a range.
+    """
+    n = len(counts)
+    lines = []
+    for i, count in enumerate(counts):
+        lo, hi = edges[i], edges[i + 1]
+        if lo == hi:
+            rng = f"[{_fmt_edge(lo)}]"
+        else:
+            bracket = "]" if i == n - 1 else ")"
+            rng = f"[{_fmt_edge(lo)} .. {_fmt_edge(hi)}{bracket}"
+        bar = "#" * int(round(count / scale)) if scale else ""
+        lines.append(f"{rng:<26} {count:>6} | {bar}")
+    return lines
+
+
+def hist(
+    df: pd.DataFrame,
+    columns: list | None = None,
+    bins: int = 10,
+) -> dict:
+    """Per-numeric-column fixed-width-bin histogram summary.
+
+    For each numeric column (pass ``columns`` to restrict which ones are
+    reported, matching :func:`spread` and :func:`outlier`) this returns the
+    bin edges plus per-bin counts as a JSON-serialisable dict — one entry per
+    column with ``min``, ``max``, ``width``, ``edges``, and ``counts``.
+    Bins are half-open except the last, which is closed so the maximum value
+    always lands somewhere. Nulls are skipped; an all-null column reports
+    ``None`` stats and empty edge/count lists instead of dividing by zero.
+    A constant column (all non-null values equal) reports a single bin
+    spanning exactly that value, with every observation in it. The CLI
+    renders these counts as ASCII bars with :func:`render_hist`.
+    """
+    if bins < 1:
+        raise ValueError("bins must be >= 1")
+    columns = _numeric_columns(df, columns)
+
+    out = {}
+    for col in columns:
+        s = df[col].dropna()
+        if not len(s):
+            out[col] = {"min": None, "max": None, "width": None, "edges": [], "counts": []}
+            continue
+        if float(s.min()) == float(s.max()):
+            v = round(float(s.min()), 4)
+            out[col] = {
+                "min": v,
+                "max": v,
+                "width": 0.0,
+                "edges": [v, v],
+                "counts": [len(s)],
+            }
+            continue
+        lo, width, edges = _histogram_bins(s, bins)
+        out[col] = {
+            "min": round(lo, 4),
+            "max": round(float(s.max()), 4),
+            "width": round(width, 4),
+            "edges": [round(e, 4) for e in edges],
+            "counts": _histogram_counts([float(x) for x in s.tolist()], edges),
+        }
+    return out
+
+
+def render_hist(
+    df: pd.DataFrame,
+    columns: list | None = None,
+    bins: int = 10,
+    width: int = 40,
+) -> str:
+    """Render :func:`hist` as an ASCII histogram (fixed-width text output).
+
+    One section per numeric column: a header line with the column name and
+    its min/max, then one row per bin (range, count, and a ``#`` bar scaled
+    so the busiest bin fills ``width`` columns). A constant or all-null
+    column gets a short note instead of bars. The output is plain text —
+    the CLI prints it as-is, no JSON round-trip.
+    """
+    summary = hist(df, columns, bins)
+    lines = []
+    for col in _numeric_columns(df, columns):
+        if col not in summary:
+            continue
+        info = summary[col]
+        if not info["counts"]:
+            lines.append(f"{col}: (all null)")
+            lines.append("")
+            continue
+        max_count = max(info["counts"])
+        scale = max_count / width if width and max_count else 0
+        lines.append(f"{col}  [{info['min']} .. {info['max']}]")
+        lines.extend(_bin_rows([float(e) for e in info["edges"]], info["counts"], scale))
+        lines.append("")
+    return "\n".join(lines).rstrip("\n") + "\n"
