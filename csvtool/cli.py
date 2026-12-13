@@ -4,7 +4,7 @@ import json
 import os
 import sys
 
-from .clean import load, drop_null_rows, coerce_numbers, dedupe, sample
+from .clean import load, drop_null_rows, coerce_numbers, dedupe, sample, filter_rows
 from .stats import summary, profile, flag_sparse_columns, drop_const_columns, spread, outlier, categories, top, correlate, hist, render_hist
 
 
@@ -133,7 +133,27 @@ def main(argv=None):
                     help="write the report to PATH (.json pretty-prints; other extensions pass through) "
                          "instead of printing it")
 
-    args = p.parse_args(argv)
+    fl = sub.add_parser("filter", help="keep rows where a column compares against a value")
+    fl.add_argument("file")
+    fl.add_argument("--column", required=True, metavar="COL",
+                    help="the column the predicate tests")
+    fl.add_argument("--op", default="==", choices=["==", "!=", ">", ">=", "<", "<="],
+                    help="comparison operator (default: ==)")
+    fl.add_argument("value", nargs="?", default=None,
+                    help="right-hand side of the comparison (coerced to the column's dtype)")
+    fl.add_argument("--out", metavar="PATH", default=None,
+                    help="write the filtered table to PATH (CSV) instead of printing it")
+
+    # filter takes a positional VALUE after optionals; argparse misroutes bare
+    # tokens that follow --op in some argv orders, so parse with known-args and
+    # treat any leftover as the value.
+    if argv is not None and argv[:1] == ["filter"]:
+        args, rest = fl.parse_known_args(argv[1:])
+        if rest and args.value is None:
+            args.value = rest[0]
+        args.cmd = "filter"
+    else:
+        args = p.parse_args(argv)
     if args.cmd == "summary":
         df = load(args.file)
         if args.sample is not None:
@@ -184,6 +204,17 @@ def main(argv=None):
             _emit(_json_payload(hist(df, args.columns, args.bins)), args.out)
         else:
             _emit(render_hist(df, args.columns, args.bins, args.width), args.out)
+    elif args.cmd == "filter":
+        df = load(args.file)
+        if args.value is None:
+            print("error: filter needs a VALUE to compare against", file=sys.stderr)
+            sys.exit(3)
+        try:
+            out = filter_rows(df, args.column, args.op, args.value)
+        except KeyError as exc:
+            print(f"error: {exc.args[0]}", file=sys.stderr)
+            sys.exit(1)
+        _emit(out.to_csv(index=False), args.out)
     else:
         p.print_help()
 

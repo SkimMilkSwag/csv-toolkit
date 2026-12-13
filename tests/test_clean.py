@@ -3,7 +3,7 @@ import os, sys, tempfile
 sys.path.insert(0, os.path.dirname(os.path.dirname(__file__)))
 import pytest
 import pandas as pd
-from csvtool.clean import drop_null_rows, coerce_numbers, dedupe, sample
+from csvtool.clean import drop_null_rows, coerce_numbers, dedupe, sample, filter_rows
 from csvtool.stats import profile, infer_type, summary, flag_sparse_columns, drop_const_columns, spread, outlier, categories, top, correlate
 
 
@@ -1159,3 +1159,107 @@ def test_hist_cli_json_out_file(tmp_path, capsys):
     assert capsys.readouterr().out == ""
     filed = json.load(open(out_path))
     assert sum(filed["v"]["counts"]) == 3
+
+
+# --- filter command (row predicate by column comparison) -----------------------
+
+def test_filter_rows_equality():
+    df = pd.DataFrame({"a": [1, 2, 3], "b": ["x", "y", "z"]})
+    out = filter_rows(df, "a", "==", 2)
+    assert len(out) == 1 and out.iloc[0]["b"] == "y"
+
+
+def test_filter_rows_all_operators():
+    df = pd.DataFrame({"v": [1, 2, 3, 4, 5]})
+    assert len(filter_rows(df, "v", "!=", 3)) == 4
+    assert list(filter_rows(df, "v", ">", 3)["v"]) == [4, 5]
+    assert list(filter_rows(df, "v", ">=", 4)["v"]) == [4, 5]
+    assert list(filter_rows(df, "v", "<", 2)["v"]) == [1]
+    assert list(filter_rows(df, "v", "<=", 2)["v"]) == [1, 2]
+
+
+def test_filter_rows_string_column():
+    df = pd.DataFrame({"name": ["alice", "bob", "carol"]})
+    out = filter_rows(df, "name", "==", "bob")
+    assert len(out) == 1 and out.iloc[0]["name"] == "bob"
+
+
+def test_filter_rows_nulls_never_pass():
+    df = pd.DataFrame({"v": [1, None, 3]})
+    # nulls fail every comparison (SQL semantics), including !=
+    for op in ("==", "!=", ">", ">=", "<", "<="):
+        out = filter_rows(df, "v", op, 2)
+        assert len(out) == 0 or None not in list(out["v"]), f"null leaked with {op}"
+
+
+def test_filter_rows_numeric_coercion_from_string():
+    df = pd.DataFrame({"v": [1, 5, 10]})
+    # the CLI passes strings; a numeric column must still compare numerically
+    out = filter_rows(df, "v", ">", "4")
+    assert list(out["v"]) == [5, 10]
+
+
+def test_filter_rows_unknown_column_raises():
+    df = pd.DataFrame({"a": [1]})
+    with pytest.raises(KeyError):
+        filter_rows(df, "nope", "==", 1)
+
+
+def test_filter_rows_unknown_operator_raises():
+    df = pd.DataFrame({"a": [1]})
+    with pytest.raises(ValueError):
+        filter_rows(df, "a", "~=", 1)
+
+
+def test_filter_rows_empty_frame():
+    df = pd.DataFrame({"v": []})
+    out = filter_rows(df, "v", ">", 0)
+    assert len(out) == 0 and list(out.columns) == ["v"]
+
+
+def test_filter_cli_prints_table(tmp_path, capsys):
+    from csvtool.cli import main
+    f = tmp_path / "data.csv"
+    f.write_text("id,label\n1,a\n2,b\n3,c\n")
+    main(["filter", str(f), "--column", "id", "--op", ">=", "2"])
+    lines = _io_read(capsys).strip().splitlines()
+    assert lines[0] == "id,label"
+    assert [ln for ln in lines[1:]] == ["2,b", "3,c"]
+
+
+def test_filter_cli_default_op_equality(tmp_path, capsys):
+    from csvtool.cli import main
+    f = tmp_path / "data.csv"
+    f.write_text("name,age\nalice,30\nbob,40\n")
+    main(["filter", str(f), "--column", "name", "alice"])
+    lines = _io_read(capsys).strip().splitlines()
+    assert [ln for ln in lines[1:]] == ["alice,30"]
+
+
+def test_filter_cli_out_writes_file(tmp_path, capsys):
+    from csvtool.cli import main
+    f = tmp_path / "data.csv"
+    f.write_text("v\n1\n2\n3\n4\n")
+    out_path = str(tmp_path / "sub" / "filtered.csv")
+    main(["filter", str(f), "--column", "v", "--op", "<", "3", "--out", out_path])
+    assert _io_read(capsys) == ""
+    lines = open(out_path).read().strip().splitlines()
+    assert [ln for ln in lines[1:]] == ["1", "2"]
+
+
+def test_filter_cli_unknown_column_exits_one(tmp_path, capsys):
+    from csvtool.cli import main
+    f = tmp_path / "data.csv"
+    f.write_text("a\n1\n")
+    with pytest.raises(SystemExit) as exc:
+        main(["filter", str(f), "--column", "missing", "==", "1"])
+    assert exc.value.code == 1
+
+
+def test_filter_cli_missing_value_exits_three(tmp_path, capsys):
+    from csvtool.cli import main
+    f = tmp_path / "data.csv"
+    f.write_text("a\n1\n")
+    with pytest.raises(SystemExit) as exc:
+        main(["filter", str(f), "--column", "a"])
+    assert exc.value.code == 3

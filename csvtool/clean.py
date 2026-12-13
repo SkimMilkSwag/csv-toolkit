@@ -71,3 +71,46 @@ def dedupe(df: pd.DataFrame, subset=None) -> pd.DataFrame:
     to collapse rows that share it, regardless of their other values.
     """
     return df.drop_duplicates(subset=subset).reset_index(drop=True)
+
+
+def filter_rows(df: pd.DataFrame, col: str, op: str, value) -> pd.DataFrame:
+    """Keep the rows where ``col <op> value`` holds (row predicate).
+
+    ``op`` is one of ``==``, ``!=``, ``>``, ``>=``, ``<``, ``<=``. The right
+    side is coerced to the column's dtype before comparing, so a numeric
+    column can be filtered with a string literal from the CLI and an object
+    column compares as strings. Nulls in ``col`` never pass: they fail every
+    comparison (matching SQL semantics), which also keeps mixed-type columns
+    from raising on cross-type ordering. The index is reset on the result so
+    callers can treat it as a fresh table, matching :func:`dedupe`.
+
+    An unknown column name raises ``KeyError`` (a typo should not silently
+    produce an empty table); an unknown operator raises ``ValueError``.
+    """
+    if col not in df.columns:
+        raise KeyError(f"unknown column {col!r}")
+    s = df[col]
+    # coerce the literal to the column's dtype so CLI strings compare sanely
+    # (e.g. "5" against an int64 column); on failure keep the raw value and
+    # let pandas decide.
+    try:
+        if pd.api.types.is_numeric_dtype(s):
+            value = s.dtype.type(value)
+        elif pd.api.types.is_bool_dtype(s):
+            value = bool(value)
+    except (TypeError, ValueError):
+        pass
+    ops = {
+        "==": lambda a, b: a == b,
+        "!=": lambda a, b: a != b,
+        ">": lambda a, b: a > b,
+        ">=": lambda a, b: a >= b,
+        "<": lambda a, b: a < b,
+        "<=": lambda a, b: a <= b,
+    }
+    if op not in ops:
+        raise ValueError(f"unknown operator {op!r} (expected one of {', '.join(ops)})")
+    # nulls fail every comparison — fill them False rather than letting the
+    # comparison propagate NaN into the mask.
+    mask = ops[op](s, value) & s.notna()
+    return df[mask].reset_index(drop=True)
