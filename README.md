@@ -70,17 +70,25 @@ csvtool dedupe data.csv
 csvtool dedupe data.csv --subset id
 csvtool dedupe data.csv --count    # print how many duplicate rows were removed
 csvtool dedupe data.csv --out clean.csv   # file the result; --count still prints to stdout
+
+# Keep rows where a column compares against a value (row predicate). Operators:
+# ==, !=, >, >=, <, <= (--op, default ==); the value is coerced to the column's
+# dtype, and nulls never pass any comparison.
+csvtool filter data.csv --column price --op '>' 10
+csvtool filter data.csv --column status active        # --op defaults to ==
+csvtool filter data.csv --column qty --op '<' 5 --out small.csv
 ```
 
 ## Usage (library)
 
 ```python
-from csvtool.clean import load, drop_null_rows, coerce_numbers
+from csvtool.clean import load, drop_null_rows, coerce_numbers, filter_rows
 from csvtool.stats import summary, top_categories, profile
 
 df = load("data.csv")
 df = coerce_numbers(drop_null_rows(df))
-print(summary(df))
+big = filter_rows(df, "price", ">", 10)   # row predicate by column comparison
+print(summary(big))
 print(top_categories(df, "category"))
 ```
 
