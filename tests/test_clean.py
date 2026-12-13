@@ -1263,3 +1263,33 @@ def test_filter_cli_missing_value_exits_three(tmp_path, capsys):
     with pytest.raises(SystemExit) as exc:
         main(["filter", str(f), "--column", "a"])
     assert exc.value.code == 3
+
+
+def test_filter_rows_bool_column():
+    df = pd.DataFrame({"ok": [True, False, True]})
+    out = filter_rows(df, "ok", "==", "True")
+    assert len(out) == 2  # string literal coerced to bool via dtype
+
+
+def test_filter_rows_float_coercion():
+    df = pd.DataFrame({"v": [1.5, 2.5, 3.5]})
+    out = filter_rows(df, "v", ">=", 2.0)
+    assert list(out["v"]) == [2.5, 3.5]
+
+
+def test_filter_cli_stdin_input(monkeypatch, capsys):
+    import io
+    from csvtool.cli import main
+    monkeypatch.setattr("sys.stdin", io.StringIO("a,b\n1,x\n5,y\n"))
+    main(["filter", "-", "--column", "a", "--op", ">=", "3"])
+    lines = _io_read(capsys).strip().splitlines()
+    assert [ln for ln in lines[1:]] == ["5,y"]
+
+
+def test_filter_cli_op_choices_reject_unknown(tmp_path):
+    from csvtool.cli import main
+    f = tmp_path / "data.csv"
+    f.write_text("a\n1\n")
+    with pytest.raises(SystemExit) as exc:
+        main(["filter", str(f), "--column", "a", "--op", "~=", "1"])
+    assert exc.value.code == 2  # argparse rejects the bad choice
