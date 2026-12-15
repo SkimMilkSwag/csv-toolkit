@@ -38,6 +38,12 @@ csvtool profile data.csv --coerce --out profile.json
 csvtool spread data.csv
 csvtool spread data.csv --columns price qty --out reports/spread.json
 
+# Per-numeric-column descriptive stats as JSON: count, mean, std (sample,
+# ddof=1), min, q25, median, q75, max — nulls skipped, non-numeric columns
+# omitted; --columns restricts the report to named columns
+csvtool describe data.csv
+csvtool describe data.csv --columns price qty --out reports/describe.json
+
 # Sorted unique values of a column as JSON (nulls dropped, deduplicated;
 # --max caps the list and appends an … marker when it truncates)
 csvtool categories data.csv --column region
