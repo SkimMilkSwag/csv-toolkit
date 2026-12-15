@@ -159,6 +159,47 @@ def spread(df: pd.DataFrame, columns: list | None = None) -> dict:
     return out
 
 
+def describe(df: pd.DataFrame, columns: list | None = None) -> dict:
+    """Per-numeric-column descriptive stats: count/mean/std/min/quartiles/max.
+
+    The one-stop summary a recruiter or data engineer reaches for first:
+    ``count`` (non-null values), ``mean``, ``std`` (sample standard
+    deviation, ddof=1 — undefined for fewer than two values, reported as
+    ``None``),
+    ``min``, ``q25``, ``median``, ``q75`` and ``max``. Only numeric columns
+    appear — pass ``columns`` to restrict which ones are reported, matching
+    :func:`spread` and :func:`outlier`. Nulls are skipped by every stat.
+    An all-null column reports ``count: 0`` with ``None`` for the rest; an
+    empty frame likewise reports zeros/nones rather than raising. Output is
+    JSON-serialisable (numpy scalars converted to Python floats/ints).
+    """
+    if columns is None:
+        columns = [c for c in df.columns if pd.api.types.is_numeric_dtype(df[c])]
+    else:
+        # restrict to named numeric columns; unknown names are skipped
+        # silently (same contract as spread/outlier/correlate)
+        columns = [c for c in columns if c in df.columns and pd.api.types.is_numeric_dtype(df[c])]
+    out = {}
+    for col in columns:
+        s = df[col]
+        if not pd.api.types.is_numeric_dtype(s):
+            continue
+        v = s.dropna()
+        n = len(v)
+        entry = {
+            "count": n,
+            "mean": round(float(v.mean()), 4) if n else None,
+            "std": round(float(v.std()), 4) if n > 1 else None,
+            "min": float(v.min()) if n else None,
+            "q25": float(v.quantile(0.25)) if n else None,
+            "median": float(v.median()) if n else None,
+            "q75": float(v.quantile(0.75)) if n else None,
+            "max": float(v.max()) if n else None,
+        }
+        out[col] = entry
+    return out
+
+
 def outlier(df: pd.DataFrame, columns: list | None = None, k: float = 1.5) -> dict:
     """Per-numeric-column Tukey outlier report: IQR fences and flagged counts.
 

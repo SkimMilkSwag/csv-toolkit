@@ -4,7 +4,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(__file__)))
 import pytest
 import pandas as pd
 from csvtool.clean import drop_null_rows, coerce_numbers, dedupe, sample, filter_rows
-from csvtool.stats import profile, infer_type, summary, flag_sparse_columns, drop_const_columns, spread, outlier, categories, top, correlate
+from csvtool.stats import profile, infer_type, summary, flag_sparse_columns, drop_const_columns, spread, outlier, categories, top, correlate, describe
 
 
 def test_drop_null_rows():
@@ -1293,3 +1293,92 @@ def test_filter_cli_op_choices_reject_unknown(tmp_path):
     with pytest.raises(SystemExit) as exc:
         main(["filter", str(f), "--column", "a", "--op", "~=", "1"])
     assert exc.value.code == 2  # argparse rejects the bad choice
+
+
+# --- describe command ------------------------------------------------------
+
+
+def test_describe_stats_shape():
+    df = pd.DataFrame({"a": [1.0, 2.0, 3.0, 4.0], "b": ["x", "y", "z", "w"]})
+    out = describe(df)
+    # only numeric columns are reported; b is skipped
+    assert set(out.keys()) == {"a"}
+    e = out["a"]
+    assert e["count"] == 4
+    assert abs(e["mean"] - 2.5) < 1e-9
+    assert abs(e["std"] - (5.0 / 3.0) ** 0.5) < 1e-4  # sample std, ddof=1
+    assert e["min"] == 1.0 and e["max"] == 4.0
+    assert e["q25"] == 1.75 and e["median"] == 2.5 and e["q75"] == 3.25
+
+
+def test_describe_skips_nulls():
+    df = pd.DataFrame({"a": [1.0, None, 3.0, None]})
+    e = describe(df)["a"]
+    assert e["count"] == 2
+    assert abs(e["mean"] - 2.0) < 1e-9
+    assert e["min"] == 1.0 and e["max"] == 3.0
+
+
+def test_describe_all_null_column():
+    df = pd.DataFrame({"a": [None, None]})
+    # pandas types an all-None column as object, so describe skips it like
+    # any other non-numeric column — no crash, no NaN leakage
+    assert describe(df) == {}
+    df2 = pd.DataFrame({"a": pd.Series([None, None], dtype="float64")})
+    e = describe(df2)["a"]
+    assert e["count"] == 0
+    assert all(e[k] is None for k in ("mean", "std", "min", "q25", "median", "q75", "max"))
+
+
+def test_describe_single_value_std_is_zero():
+    df = pd.DataFrame({"a": [7.0, 7.0]})
+    e = describe(df)["a"]
+    assert e["count"] == 2 and e["mean"] == 7.0
+    # ddof=1 std of two identical values is defined: 0.0, not None
+    assert e["std"] == 0.0
+
+
+def test_describe_columns_restricts_report():
+    df = pd.DataFrame({"a": [1, 2], "b": [3, 4]})
+    out = describe(df, columns=["b"])
+    assert set(out.keys()) == {"b"}
+    # unknown names are skipped silently (same contract as spread/outlier)
+    assert describe(df, columns=["nope"]) == {}
+
+
+def test_describe_cli_json(tmp_path, capsys):
+    from csvtool.cli import main
+    f = tmp_path / "data.csv"
+    f.write_text("price,qty,name\n1.5,2,a\n2.5,4,b\n3.0,,c\n")
+    main(["describe", str(f)])
+    out = json.loads(_io_read(capsys))
+    assert out["price"]["count"] == 3 and out["qty"]["count"] == 2
+    assert "name" not in out  # non-numeric column omitted
+
+
+def test_describe_cli_columns_flag(tmp_path, capsys):
+    from csvtool.cli import main
+    f = tmp_path / "data.csv"
+    f.write_text("price,qty\n1,2\n3,4\n")
+    main(["describe", str(f), "--columns", "qty"])
+    out = json.loads(_io_read(capsys))
+    assert set(out.keys()) == {"qty"}
+
+
+def test_describe_cli_out_file(tmp_path):
+    from csvtool.cli import main
+    f = tmp_path / "data.csv"
+    f.write_text("v\n1\n2\n3\n")
+    dest = tmp_path / "reports" / "desc.json"
+    main(["describe", str(f), "--out", str(dest)])
+    out = json.loads(dest.read_text())
+    assert out["v"]["count"] == 3 and out["v"]["max"] == 3.0
+
+
+def test_describe_cli_stdin(monkeypatch, capsys):
+    import io
+    from csvtool.cli import main
+    monkeypatch.setattr("sys.stdin", io.StringIO("a,b\n1,x\n3,y\n"))
+    main(["describe", "-"])
+    out = json.loads(_io_read(capsys))
+    assert out["a"]["mean"] == 2.0 and out["a"]["count"] == 2

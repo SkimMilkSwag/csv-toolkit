@@ -5,7 +5,7 @@ import os
 import sys
 
 from .clean import load, drop_null_rows, coerce_numbers, dedupe, sample, filter_rows
-from .stats import summary, profile, flag_sparse_columns, drop_const_columns, spread, outlier, categories, top, correlate, hist, render_hist
+from .stats import summary, profile, flag_sparse_columns, drop_const_columns, spread, outlier, categories, top, correlate, hist, render_hist, describe
 
 
 def _emit(payload: str, out: str | None) -> None:
@@ -144,6 +144,14 @@ def main(argv=None):
     fl.add_argument("--out", metavar="PATH", default=None,
                     help="write the filtered table to PATH (CSV) instead of printing it")
 
+    ds = sub.add_parser("describe", help="per-numeric-column count/mean/std/min/quartiles/max as JSON")
+    ds.add_argument("file")
+    ds.add_argument("--columns", nargs="+", metavar="COL",
+                    help="restrict the report to these columns (default: all numeric columns)")
+    ds.add_argument("--out", metavar="PATH", default=None,
+                    help="write the report to PATH (.json pretty-prints; other extensions pass through) "
+                         "instead of printing it")
+
     # filter takes a positional VALUE after optionals; argparse misroutes bare
     # tokens that follow --op in some argv orders, so parse with known-args and
     # treat any leftover as the value.
@@ -186,6 +194,9 @@ def main(argv=None):
     elif args.cmd == "spread":
         df = load(args.file)
         _emit(_json_payload(spread(df, args.columns)), args.out)
+    elif args.cmd == "describe":
+        df = load(args.file)
+        _emit(_json_payload(describe(df, args.columns)), args.out)
     elif args.cmd == "outlier":
         df = load(args.file)
         _emit(_json_payload(outlier(df, args.columns, args.k)), args.out)
