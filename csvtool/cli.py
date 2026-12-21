@@ -4,7 +4,7 @@ import json
 import os
 import sys
 
-from .clean import load, drop_null_rows, coerce_numbers, dedupe, sample, filter_rows, merge_frames, sort_rows, concat_frames, rename_columns, fill_nulls, to_records, diff_frames, sample_rows, head_tail
+from .clean import load, drop_null_rows, coerce_numbers, dedupe, sample, filter_rows, merge_frames, sort_rows, concat_frames, rename_columns, fill_nulls, to_records, diff_frames, sample_rows, head_tail, transpose, melt
 from .stats import summary, profile, flag_sparse_columns, drop_const_columns, spread, outlier, categories, top, correlate, hist, render_hist, describe, pivot, group_summary, validate_schema, count_rows
 
 
@@ -224,6 +224,24 @@ def main(argv=None):
                     help="write the report to PATH (.json pretty-prints; other "
                          "extensions pass through) instead of printing it")
 
+    tr = sub.add_parser("transpose", help="swap rows and columns")
+    tr.add_argument("file")
+    tr.add_argument("--out", metavar="PATH", default=None,
+                    help="write the transposed table to PATH (CSV) instead of printing it")
+
+    ml = sub.add_parser("melt", help="wide -> long format (stack columns into rows)")
+    ml.add_argument("file")
+    ml.add_argument("--id-vars", required=True, nargs="+", metavar="COL",
+                    help="identifier column(s) kept on every output row")
+    ml.add_argument("--value-vars", required=True, nargs="+", metavar="COL",
+                    help="column(s) to stack into rows")
+    ml.add_argument("--var-name", default="variable",
+                    help="name for the column holding the stacked column names (default: variable)")
+    ml.add_argument("--value-name", default="value",
+                    help="name for the column holding the stacked values (default: value)")
+    ml.add_argument("--out", metavar="PATH", default=None,
+                    help="write the melted table to PATH (CSV) instead of printing it")
+
     pv = sub.add_parser("pivot", help="wide-format summary: index x columns -> aggregated values")
     pv.add_argument("file")
     pv.add_argument("--index", required=True, metavar="COL",
@@ -345,6 +363,18 @@ def main(argv=None):
             sys.exit(3)
         try:
             out = filter_rows(df, args.column, args.op, args.value)
+        except KeyError as exc:
+            print(f"error: {exc.args[0]}", file=sys.stderr)
+            sys.exit(1)
+        _emit(out.to_csv(index=False), args.out)
+    elif args.cmd == "transpose":
+        df = load(args.file)
+        _emit(transpose(df).to_csv(index=False), args.out)
+    elif args.cmd == "melt":
+        df = load(args.file)
+        try:
+            out = melt(df, args.id_vars, args.value_vars,
+                       var_name=args.var_name, value_name=args.value_name)
         except KeyError as exc:
             print(f"error: {exc.args[0]}", file=sys.stderr)
             sys.exit(1)

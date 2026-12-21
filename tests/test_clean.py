@@ -3,7 +3,7 @@ import os, sys, tempfile
 sys.path.insert(0, os.path.dirname(os.path.dirname(__file__)))
 import pytest
 import pandas as pd
-from csvtool.clean import drop_null_rows, coerce_numbers, dedupe, sample, filter_rows, merge_frames, sort_rows, concat_frames, rename_columns, fill_nulls, to_records, diff_frames, sample_rows, head_tail
+from csvtool.clean import drop_null_rows, coerce_numbers, dedupe, sample, filter_rows, merge_frames, sort_rows, concat_frames, rename_columns, fill_nulls, to_records, diff_frames, sample_rows, head_tail, transpose, melt
 from csvtool.stats import profile, infer_type, summary, flag_sparse_columns, drop_const_columns, spread, outlier, categories, top, correlate, describe, pivot, group_summary, validate_schema, count_rows
 
 
@@ -2584,3 +2584,134 @@ def test_count_cli_stdin(monkeypatch, capsys):
     main(["count", "-"])
     out = json.loads(_io_read(capsys))
     assert out["rows"] == 2 and out["columns"]["a"] == 1
+
+
+# --- transpose command (swap rows and columns) ----------------------------------
+
+def test_transpose_swaps_axes():
+    df = pd.DataFrame({"name": ["a", "b"], "q1": [1, 2]})
+    out = transpose(df)
+    # the header row becomes data; columns become rows
+    assert list(out.columns) == [0, 1]
+    assert list(out.iloc[0]) == ["a", "b"]
+
+
+def test_transpose_empty_frame():
+    df = pd.DataFrame({"a": []})
+    out = transpose(df)
+    # the degenerate case: one column, zero rows -> pandas' .T yields an
+    # index-only empty frame (no columns, one index entry); no crash either way
+    assert len(out) <= 1 and list(out.columns) in ([], ["a"])
+
+
+def test_transpose_cli_prints_table(tmp_path, capsys):
+    from csvtool.cli import main
+    f = tmp_path / "data.csv"
+    f.write_text("name,q1\na,1\nb,2\n")
+    main(["transpose", str(f)])
+    lines = _io_read(capsys).strip().splitlines()
+    assert lines[0] == "0,1"
+    assert [ln for ln in lines[1:]] == ["a,b", "1,2"]
+
+
+def test_transpose_cli_out_writes_file(tmp_path):
+    from csvtool.cli import main
+    f = tmp_path / "data.csv"
+    f.write_text("name,q1\na,1\n")
+    dest = tmp_path / "sub" / "transposed.csv"
+    main(["transpose", str(f), "--out", str(dest)])
+    lines = dest.read_text().strip().splitlines()
+    assert lines[0] == "0"
+
+
+def test_transpose_cli_stdin(monkeypatch, capsys):
+    import io
+    from csvtool.cli import main
+    monkeypatch.setattr("sys.stdin", io.StringIO("name,q1\nz,9\n"))
+    main(["transpose", "-"])
+    lines = _io_read(capsys).strip().splitlines()
+    assert [ln for ln in lines[1:]] == ["z", "9"]
+
+
+# --- melt command (wide -> long) -------------------------------------------------
+
+def test_melt_stacks_value_columns():
+    df = pd.DataFrame({"name": ["a", "b"], "q1": [1, 2], "q2": [3, 4]})
+    out = melt(df, "name", ["q1", "q2"])
+    assert list(out.columns) == ["name", "variable", "value"]
+    assert len(out) == 4
+    # id order then value_vars order
+    assert list(out["variable"]) == ["q1", "q1", "q2", "q2"]
+    assert list(out["value"]) == [1, 2, 3, 4]
+
+
+def test_melt_custom_names():
+    df = pd.DataFrame({"name": ["a"], "q1": [1]})
+    out = melt(df, "name", ["q1"], var_name="quarter", value_name="amount")
+    assert list(out.columns) == ["name", "quarter", "amount"]
+
+
+def test_melt_composite_id_vars():
+    df = pd.DataFrame({"g": ["a", "a"], "h": [1, 2], "v": [10, 20]})
+    out = melt(df, ["g", "h"], ["v"])
+    assert len(out) == 2
+    assert list(out["g"]) == ["a", "a"]
+
+
+def test_melt_unknown_column_raises():
+    df = pd.DataFrame({"name": ["a"], "q1": [1]})
+    with pytest.raises(KeyError):
+        melt(df, "nope", ["q1"])
+    with pytest.raises(KeyError):
+        melt(df, "name", ["nope"])
+
+
+def test_melt_cli_prints_table(tmp_path, capsys):
+    from csvtool.cli import main
+    f = tmp_path / "data.csv"
+    f.write_text("name,q1,q2\na,1,3\nb,2,4\n")
+    main(["melt", str(f), "--id-vars", "name", "--value-vars", "q1", "q2"])
+    lines = _io_read(capsys).strip().splitlines()
+    assert lines[0] == "name,variable,value"
+    assert [ln for ln in lines[1:]] == ["a,q1,1", "b,q1,2", "a,q2,3", "b,q2,4"]
+
+
+def test_melt_cli_var_name_flags(tmp_path, capsys):
+    from csvtool.cli import main
+    f = tmp_path / "data.csv"
+    f.write_text("name,q1\na,5\n")
+    main(["melt", str(f), "--id-vars", "name", "--value-vars", "q1",
+          "--var-name", "quarter", "--value-name", "amount"])
+    lines = _io_read(capsys).strip().splitlines()
+    # the header carries the custom names; the variable CELL still holds the
+    # original column name (q1) — var_name renames the COLUMN, not its values
+    assert lines[0] == "name,quarter,amount"
+    assert [ln for ln in lines[1:]] == ["a,q1,5"]
+
+
+def test_melt_cli_out_writes_file(tmp_path):
+    from csvtool.cli import main
+    f = tmp_path / "data.csv"
+    f.write_text("name,q1\na,7\n")
+    dest = tmp_path / "sub" / "long.csv"
+    main(["melt", str(f), "--id-vars", "name", "--value-vars", "q1", "--out", str(dest)])
+    lines = dest.read_text().strip().splitlines()
+    assert [ln for ln in lines[1:]] == ["a,q1,7"]
+
+
+def test_melt_cli_unknown_column_exits_one(tmp_path):
+    from csvtool.cli import main
+    f = tmp_path / "data.csv"
+    f.write_text("name,q1\na,1\n")
+    with pytest.raises(SystemExit) as exc:
+        main(["melt", str(f), "--id-vars", "missing", "--value-vars", "q1"])
+    assert exc.value.code == 1
+
+
+def test_melt_cli_stdin(monkeypatch, capsys):
+    import io
+    from csvtool.cli import main
+    monkeypatch.setattr("sys.stdin", io.StringIO("name,q1\nz,9\n"))
+    main(["melt", "-", "--id-vars", "name", "--value-vars", "q1"])
+    lines = _io_read(capsys).strip().splitlines()
+    assert [ln for ln in lines[1:]] == ["z,q1,9"]

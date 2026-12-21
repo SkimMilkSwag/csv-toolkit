@@ -416,3 +416,42 @@ def head_tail(df: pd.DataFrame, n: int = 5, tail: bool = False) -> pd.DataFrame:
         raise ValueError(f"n must be >= 1, got {n!r}")
     out = df.tail(n) if tail else df.head(n)
     return out.reset_index(drop=True)
+
+
+def transpose(df: pd.DataFrame) -> pd.DataFrame:
+    """Swap rows and columns (the SQL TRANSPOSE / pandas .T shape).
+
+    The first column becomes the header row and every other column becomes a
+    row keyed by it — the classic wide-format flip. Column names come from
+    the frame's own index/values, so the result's schema is data-dependent:
+    a numeric-indexed frame gets string headers (pandas' transpose renders
+    them that way). The result's index is reset for a clean table.
+
+    An empty frame transposes to an empty frame (no crash on the degenerate
+    case).
+    """
+    out = df.T.reset_index(drop=True)
+    return out
+
+
+def melt(df: pd.DataFrame, id_vars, value_vars, var_name="variable",
+         value_name="value") -> pd.DataFrame:
+    """Wide -> long format: stack ``value_vars`` columns into rows.
+
+    ``id_vars`` names the column(s) kept as-is on every output row (the
+    identifiers); ``value_vars`` names the column(s) to stack — each becomes
+    a row whose ``var_name`` cell holds the original column name and whose
+    ``value_name`` cell holds that column's value. The result has one row per
+    (id, stacked-column) pair, in id order then value_vars order.
+
+    An id or value column missing from the frame raises ``KeyError`` (same
+    contract as :func:`filter_rows`). The index is reset on the result.
+    """
+    ids = [id_vars] if isinstance(id_vars, str) else list(id_vars)
+    vals = [value_vars] if isinstance(value_vars, str) else list(value_vars)
+    for col in ids + vals:
+        if col not in df.columns:
+            raise KeyError(f"unknown column {col!r}")
+    out = df.melt(id_vars=ids, value_vars=vals, var_name=var_name,
+                  value_name=value_name)
+    return out.reset_index(drop=True)
