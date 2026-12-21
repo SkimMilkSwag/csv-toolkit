@@ -1,10 +1,16 @@
 # csv-toolkit
 
-A small toolkit for cleaning and summarising CSV files with pandas. Handles the
-annoying real-world cases: dropping mostly-null rows, coercing strings like
-`$1,234` into numbers, deduping, per-column type profiling, and printing a
-compact summary, spread (min/q25/median/q75/max), Tukey IQR outlier report,
-or per-column ASCII histogram.
+A small toolkit for cleaning, reshaping and summarising CSV files with pandas.
+Handles the annoying real-world cases: dropping mostly-null rows, coercing
+strings like `$1,234` into numbers, deduping, per-column type profiling, and
+printing a compact summary, spread (min/q25/median/q75/max), Tukey IQR outlier
+report, or per-column ASCII histogram. On top of the cleaning commands it does
+the table work you'd otherwise reach for a notebook in: SQL-style joins
+(`merge`), multi-key ordering (`sort`), row-wise stacking (`concat`), long →
+wide reshaping (`pivot`), per-group aggregates (`groupby`), schema validation
+(`validate`), keyed diffs between table versions (`diff`), imputation
+(`fill-nulls`), renaming (`rename`), reproducible sampling (`sample`), and
+JSON export (`export-json`).
 
 ## Install
 
