@@ -34,6 +34,19 @@ The pandas dependency is deliberate: the helpers are thin *contracts* over
 pandas operations (join semantics, group aggregates, type inference), not a
 reimplementation of them. The tests pin the contract, not the engine.
 
+## Exit codes
+
+| code | meaning |
+|---|---|
+| 0 | success — the result went to stdout or `--out` |
+| 1 | bad input: unknown column (`KeyError`), unreadable file, unwritable `--out`, or a malformed spec |
+| 2 | bad argument: unparseable `--spec` JSON (or non-dict), negative `-n`/`--sample` |
+| 3 | missing value: `filter` called without its right-hand side |
+
+Scripts can rely on this: pipe the exit code, don't parse stderr. Every error
+message goes to stderr with an `error:` prefix, so stdout stays clean for the
+data itself.
+
 ## Install
 
 ```bash
