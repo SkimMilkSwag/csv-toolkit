@@ -275,6 +275,24 @@ helper's output is always a fresh table you can chain into the next one. The
 report helpers (`stats.py`) return JSON-serialisable dicts/lists — the CLI
 just pretty-prints them.
 
+## Changelog
+
+Command milestones, newest first:
+
+- **Window functions** — `group-rank` (SQL RANK() tie semantics), `cumprod`,
+  `running-total`, `lag-lead`, `group-apply` (arbitrary per-group function)
+- **JSON-first reports** — `pivot-json` (explicit index/columns/rows headers),
+  `count`, `describe`, `summary`, `profile`
+- **Schema & versioning** — `validate` (JSON spec: type/min/max/allowed/nullable),
+  `diff` (added/removed/changed between table versions), `flatten`
+- **Reshaping** — `transpose`, `melt`, `pivot`, `upsert` (merge-with-update)
+- **Table ops** — `merge` (SQL-style joins), `sort`, `concat`, `head-tail`,
+  `sample` (reproducible with `--seed`)
+- **Cleaning** — `drop-null-rows`, `coerce-numbers`, `dedupe`, `fill-nulls`,
+  `rename`, `filter`
+- **Summaries** — `spread`, `outlier` (Tukey IQR), `correlate`, `categories`,
+  `top`, `hist` (ASCII), `groupby`
+
 ## Adding a command
 
 The pattern every subcommand follows — keep it and the toolkit stays coherent:
