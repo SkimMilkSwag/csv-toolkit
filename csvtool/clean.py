@@ -211,3 +211,33 @@ def concat_frames(frames, ignore_missing: bool = False) -> pd.DataFrame:
         frames = [f[ordered] for f in frames]
     out = pd.concat(frames, ignore_index=True, sort=False)
     return out.reset_index(drop=True)
+
+
+def rename_columns(df: pd.DataFrame, renames) -> pd.DataFrame:
+    """Return ``df`` with columns renamed by OLD=NEW pairs.
+
+    ``renames`` is a list of ``"old=new"`` strings (the CLI's ``--rename``
+    shape) or an already-parsed dict ``{old: new}``. A rename whose OLD side
+    is not a column raises ``KeyError`` (a typo should not silently no-op —
+    same contract as :func:`filter_rows`); a malformed pair (no ``=``) raises
+    ``ValueError``. Two columns may not swap onto the same name in one call:
+    a duplicate target raises ``ValueError`` too. The column ORDER is
+    preserved — renames only change names, never positions.
+    """
+    if isinstance(renames, dict):
+        pairs = list(renames.items())
+    else:
+        pairs = []
+        for item in renames:
+            if "=" not in item:
+                raise ValueError(f"rename pair {item!r} has no '=' (expected OLD=NEW)")
+            old, new = item.split("=", 1)
+            pairs.append((old, new))
+    mapping = {}
+    for old, new in pairs:
+        if old not in df.columns:
+            raise KeyError(f"unknown column {old!r} (nothing to rename)")
+        if new in mapping.values():
+            raise ValueError(f"duplicate rename target {new!r}")
+        mapping[old] = new
+    return df.rename(columns=mapping)

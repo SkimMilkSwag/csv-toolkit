@@ -4,7 +4,7 @@ import json
 import os
 import sys
 
-from .clean import load, drop_null_rows, coerce_numbers, dedupe, sample, filter_rows, merge_frames, sort_rows, concat_frames
+from .clean import load, drop_null_rows, coerce_numbers, dedupe, sample, filter_rows, merge_frames, sort_rows, concat_frames, rename_columns
 from .stats import summary, profile, flag_sparse_columns, drop_const_columns, spread, outlier, categories, top, correlate, hist, render_hist, describe, pivot, group_summary
 
 
@@ -157,6 +157,13 @@ def main(argv=None):
                     help="write the report to PATH (.json pretty-prints; other extensions pass through) "
                          "instead of printing it")
 
+    rn = sub.add_parser("rename", help="rename columns with OLD=NEW pairs")
+    rn.add_argument("file")
+    rn.add_argument("--rename", nargs="+", required=True, metavar="OLD=NEW",
+                    help="one or more OLD=NEW rename pairs (column order preserved)")
+    rn.add_argument("--out", metavar="PATH", default=None,
+                    help="write the renamed table to PATH (CSV) instead of printing it")
+
     pv = sub.add_parser("pivot", help="wide-format summary: index x columns -> aggregated values")
     pv.add_argument("file")
     pv.add_argument("--index", required=True, metavar="COL",
@@ -279,6 +286,17 @@ def main(argv=None):
         try:
             out = filter_rows(df, args.column, args.op, args.value)
         except KeyError as exc:
+            print(f"error: {exc.args[0]}", file=sys.stderr)
+            sys.exit(1)
+        _emit(out.to_csv(index=False), args.out)
+    elif args.cmd == "rename":
+        df = load(args.file)
+        try:
+            out = rename_columns(df, args.rename)
+        except KeyError as exc:
+            print(f"error: {exc.args[0]}", file=sys.stderr)
+            sys.exit(1)
+        except ValueError as exc:
             print(f"error: {exc.args[0]}", file=sys.stderr)
             sys.exit(1)
         _emit(out.to_csv(index=False), args.out)

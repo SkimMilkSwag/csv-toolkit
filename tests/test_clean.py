@@ -3,7 +3,7 @@ import os, sys, tempfile
 sys.path.insert(0, os.path.dirname(os.path.dirname(__file__)))
 import pytest
 import pandas as pd
-from csvtool.clean import drop_null_rows, coerce_numbers, dedupe, sample, filter_rows, merge_frames, sort_rows, concat_frames
+from csvtool.clean import drop_null_rows, coerce_numbers, dedupe, sample, filter_rows, merge_frames, sort_rows, concat_frames, rename_columns
 from csvtool.stats import profile, infer_type, summary, flag_sparse_columns, drop_const_columns, spread, outlier, categories, top, correlate, describe, pivot, group_summary
 
 
@@ -1924,3 +1924,79 @@ def test_groupby_cli_stdin(monkeypatch, capsys):
     main(["groupby", "-", "--by", "g"])
     out = json.loads(_io_read(capsys))
     assert out["a"]["v"] == 3.0
+
+
+# --- rename command (OLD=NEW column pairs) ------------------------------------
+
+def test_rename_columns_single_pair():
+    df = pd.DataFrame({"old_a": [1], "old_b": [2]})
+    out = rename_columns(df, ["old_a=new_a"])
+    assert list(out.columns) == ["new_a", "old_b"]   # order preserved
+
+
+def test_rename_columns_multiple_pairs():
+    df = pd.DataFrame({"a": [1], "b": [2]})
+    out = rename_columns(df, ["a=x", "b=y"])
+    assert list(out.columns) == ["x", "y"]
+
+
+def test_rename_columns_dict_form():
+    df = pd.DataFrame({"a": [1]})
+    out = rename_columns(df, {"a": "z"})
+    assert list(out.columns) == ["z"]
+
+
+def test_rename_columns_unknown_old_raises():
+    df = pd.DataFrame({"a": [1]})
+    with pytest.raises(KeyError):
+        rename_columns(df, ["nope=x"])
+
+
+def test_rename_columns_malformed_pair_raises():
+    df = pd.DataFrame({"a": [1]})
+    with pytest.raises(ValueError):
+        rename_columns(df, ["badpair"])          # no '=' at all
+
+
+def test_rename_columns_duplicate_target_raises():
+    df = pd.DataFrame({"a": [1], "b": [2]})
+    with pytest.raises(ValueError):
+        rename_columns(df, ["a=z", "b=z"])       # two columns onto one name
+
+
+def test_rename_cli_prints_table(tmp_path, capsys):
+    from csvtool.cli import main
+    f = tmp_path / "data.csv"
+    f.write_text("old_a,old_b\n1,2\n")
+    main(["rename", str(f), "--rename", "old_a=new_a"])
+    lines = _io_read(capsys).strip().splitlines()
+    assert lines[0] == "new_a,old_b"
+    assert [ln for ln in lines[1:]] == ["1,2"]
+
+
+def test_rename_cli_out_writes_file(tmp_path):
+    from csvtool.cli import main
+    f = tmp_path / "data.csv"
+    f.write_text("a,b\n1,2\n")
+    dest = tmp_path / "sub" / "renamed.csv"
+    main(["rename", str(f), "--rename", "a=x", "--out", str(dest)])
+    lines = dest.read_text().strip().splitlines()
+    assert lines == ["x,b", "1,2"]
+
+
+def test_rename_cli_unknown_column_exits_one(tmp_path):
+    from csvtool.cli import main
+    f = tmp_path / "data.csv"
+    f.write_text("a\n1\n")
+    with pytest.raises(SystemExit) as exc:
+        main(["rename", str(f), "--rename", "missing=x"])
+    assert exc.value.code == 1
+
+
+def test_rename_cli_stdin(monkeypatch, capsys):
+    import io
+    from csvtool.cli import main
+    monkeypatch.setattr("sys.stdin", io.StringIO("a,b\n7,8\n"))
+    main(["rename", "-", "--rename", "a=z"])
+    lines = _io_read(capsys).strip().splitlines()
+    assert lines[0] == "z,b"
