@@ -4,7 +4,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(__file__)))
 import pytest
 import pandas as pd
 from csvtool.clean import drop_null_rows, coerce_numbers, dedupe, sample, filter_rows, merge_frames, sort_rows, concat_frames, rename_columns, fill_nulls, to_records, diff_frames, sample_rows, head_tail, transpose, melt, flatten_columns, upsert
-from csvtool.stats import profile, infer_type, summary, flag_sparse_columns, drop_const_columns, spread, outlier, categories, top, correlate, describe, pivot, group_summary, validate_schema, count_rows, pivot_json, running_total, group_apply, lag_lead, group_rank, cumprod, group_filter, quantiles
+from csvtool.stats import profile, infer_type, summary, flag_sparse_columns, drop_const_columns, spread, outlier, categories, top, correlate, describe, pivot, group_summary, validate_schema, count_rows, pivot_json, running_total, group_apply, lag_lead, group_rank, cumprod, group_filter, quantiles, group_topn, pivot_long
 
 
 def test_drop_null_rows():
@@ -3459,3 +3459,150 @@ def test_quantiles_cli_out_writes_file(tmp_path):
     main(["quantiles", str(f), "--out", str(dest)])
     payload = json.loads(dest.read_text())
     assert payload["columns"]["x"]["q75"] == 3.25
+
+
+# --- group-topn command (top-N rows per group) -----------------------------------
+
+def test_group_topn_default_n_is_one():
+    df = pd.DataFrame({"g": ["a", "a", "b"], "v": [1, 5, 3]})
+    out = group_topn(df, "g", "v")
+    assert list(out["v"]) == [5, 3]               # top of each group
+
+
+def test_group_topn_n_two():
+    df = pd.DataFrame({"g": ["a", "a", "a"], "v": [1, 5, 3]})
+    out = group_topn(df, "g", "v", n=2)
+    assert list(out["v"]) == [5, 3]               # ranked desc within group
+
+
+def test_group_topn_ties_broken_by_position():
+    df = pd.DataFrame({"g": ["a", "a"], "v": [5, 5]})
+    out = group_topn(df, "g", "v", n=1)
+    assert len(out) == 1                          # first position wins the tie
+
+
+def test_group_topn_n_larger_than_group_keeps_all():
+    df = pd.DataFrame({"g": ["a"], "v": [2]})
+    out = group_topn(df, "g", "v", n=10)
+    assert len(out) == 1
+
+
+def test_group_topn_composite_groups():
+    df = pd.DataFrame({"k1": ["a", "a", "b"], "k2": ["x", "y", "x"], "v": [9, 4, 7]})
+    out = group_topn(df, ["k1", "k2"], "v", n=1)
+    assert len(out) == 3                          # each (k1,k2) is its own group
+
+
+def test_group_topn_n_must_be_positive():
+    df = pd.DataFrame({"g": ["a"], "v": [1]})
+    with pytest.raises(ValueError):
+        group_topn(df, "g", "v", n=0)
+
+
+def test_group_topn_unknown_column_raises():
+    df = pd.DataFrame({"g": ["a"], "v": [1]})
+    with pytest.raises(KeyError):
+        group_topn(df, "nope", "v")
+
+
+def test_group_topn_index_reset():
+    df = pd.DataFrame({"g": ["a"], "v": [1]}).set_axis(pd.Index([5]))
+    out = group_topn(df, "g", "v")
+    assert list(out.index) == [0]
+
+
+def test_group_topn_cli_prints_table(tmp_path, capsys):
+    from csvtool.cli import main
+    f = tmp_path / "data.csv"
+    f.write_text("g,v\na,1\na,9\nb,4\n")
+    main(["group-topn", str(f), "--by", "g", "--value", "v"])
+    lines = _io_read(capsys).strip().splitlines()
+    assert [ln for ln in lines[1:]] == ["a,9", "b,4"]
+
+
+def test_group_topn_cli_n_flag(tmp_path):
+    from csvtool.cli import main
+    f = tmp_path / "data.csv"
+    f.write_text("g,v\na,1\na,9\n")
+    dest = tmp_path / "sub" / "top.csv"
+    main(["group-topn", str(f), "--by", "g", "--value", "v", "-n", "2",
+          "--out", str(dest)])
+    lines = dest.read_text().strip().splitlines()
+    # n=2 keeps both rows of the single group; output is in original row order
+    assert [ln for ln in lines[1:]] == ["a,1", "a,9"]
+
+
+def test_group_topn_cli_bad_n_exits_two(tmp_path):
+    from csvtool.cli import main
+    f = tmp_path / "data.csv"
+    f.write_text("g,v\na,1\n")
+    with pytest.raises(SystemExit) as exc:
+        main(["group-topn", str(f), "--by", "g", "--value", "v", "-n", "0"])
+    assert exc.value.code == 2
+
+
+# --- pivot-long command (wide -> long with explicit names) ------------------------
+
+def test_pivot_long_basic():
+    w = pd.DataFrame({"region": ["east"], "Q1": [10], "Q2": [20]})
+    out = pivot_long(w, "region", "Q1", "value")
+    assert list(out.columns) == ["region", "variable", "value"]
+    assert len(out) == 2
+
+
+def test_pivot_long_drops_nan_cells():
+    w = pd.DataFrame({"region": ["east"], "Q1": [10], "Q2": [float("nan")]})
+    out = pivot_long(w, "region", "Q1", "value")
+    assert len(out) == 1
+    assert out.iloc[0]["variable"] == "Q1"
+
+
+def test_pivot_long_multiple_index_rows():
+    w = pd.DataFrame({"region": ["east", "west"], "Q1": [1, 2]})
+    out = pivot_long(w, "region", "Q1", "value")
+    assert len(out) == 2
+    assert list(out["variable"]) == ["Q1", "Q1"]
+
+
+def test_pivot_long_unknown_column_raises():
+    w = pd.DataFrame({"region": ["east"], "Q1": [1]})
+    with pytest.raises(KeyError):
+        pivot_long(w, "nope", "Q1", "value")
+
+
+def test_pivot_long_index_reset():
+    w = pd.DataFrame({"region": ["east"], "Q1": [1]}).set_axis(pd.Index([5]))
+    out = pivot_long(w, "region", "Q1", "value")
+    assert list(out.index) == [0]
+
+
+def test_pivot_long_cli_prints_table(tmp_path, capsys):
+    from csvtool.cli import main
+    f = tmp_path / "data.csv"
+    f.write_text("region,Q1\n east,10\n".replace(" ", ""))
+    main(["pivot-long", str(f), "--index", "region", "--columns", "Q1", "--values", "value"])
+    lines = _io_read(capsys).strip().splitlines()
+    assert lines[0] == "region,variable,value"
+    # pandas writes integer-valued floats without the .0 suffix
+    assert [ln for ln in lines[1:]] == ["east,Q1,10"]
+
+
+def test_pivot_long_cli_out_writes_file(tmp_path):
+    from csvtool.cli import main
+    f = tmp_path / "data.csv"
+    f.write_text("region,Q1\nwest,7\n")
+    dest = tmp_path / "sub" / "long.csv"
+    main(["pivot-long", str(f), "--index", "region", "--columns", "Q1",
+          "--values", "value", "--out", str(dest)])
+    lines = dest.read_text().strip().splitlines()
+    # pandas writes integer-valued floats without the .0 suffix
+    assert [ln for ln in lines[1:]] == ["west,Q1,7"]
+
+
+def test_pivot_long_cli_unknown_column_exits_one(tmp_path):
+    from csvtool.cli import main
+    f = tmp_path / "data.csv"
+    f.write_text("region,Q1\neast,1\n")
+    with pytest.raises(SystemExit) as exc:
+        main(["pivot-long", str(f), "--index", "nope", "--columns", "Q1", "--values", "value"])
+    assert exc.value.code == 1

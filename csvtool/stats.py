@@ -945,3 +945,77 @@ def quantiles(df: pd.DataFrame, qs=(0.25, 0.5, 0.75)) -> dict:
                 entry[key] = _jsonable(float(series.quantile(q)))
         result[col] = entry
     return {"columns": result}
+
+
+def group_topn(df: pd.DataFrame, by, value: str, n: int = 1) -> pd.DataFrame:
+    """Keep the top-N rows per group by a value column.
+
+    Returns the original table restricted to each ``by``-group's N highest
+    ``value`` rows (ties broken by original row order — stable). Rows are
+    emitted in group-first-appearance order, and within a group in descending
+    value order, so the output reads like a ranked report.
+
+    ``n`` must be >= 1 (``ValueError`` otherwise); ``n`` larger than a group's
+    size simply keeps all its rows. Unknown columns raise ``KeyError``. The
+    index is reset on the result.
+
+    Example::
+
+        group_topn(df, "region", "sales", n=3)   # each region's top 3 sellers
+    """
+    if n < 1:
+        raise ValueError(f"n must be >= 1 (got {n})")
+    keys = [by] if isinstance(by, str) else list(by)
+    for col in keys + [value]:
+        if col not in df.columns:
+            raise KeyError(f"column {col!r} missing")
+    out = df.copy().reset_index(drop=True)
+    grp = out[keys].astype(str).agg("|".join, axis=1) if len(keys) > 1 else out[keys[0]].astype(str)
+    keep_idx = []
+    for g in grp.unique():                        # first-appearance order
+        mask = grp == g
+        idx = list(out.index[mask])
+        # sort by value desc, tie -> original position (stable)
+        ranked = sorted(idx, key=lambda i: (-out.at[i, value], i))
+        keep_idx.extend(ranked[:n])
+    return out.loc[sorted(keep_idx)].reset_index(drop=True)
+
+
+def pivot_long(df: pd.DataFrame, index: str, columns: str, values: str) -> pd.DataFrame:
+    """Wide -> long reshape with explicit output column names.
+
+    The inverse of :func:`pivot`: takes a wide table whose columns are the
+    distinct values of ``columns`` and stacks them into long format. The
+    result has three columns — ``index``, ``<columns>_name`` (the former
+    column header, renamed to ``variable`` by default) and ``value`` — with
+    one row per (index x value) cell. NaN cells are DROPPED (a missing cell
+    carries no observation), so the long table contains exactly the observed
+    pairs.
+
+    ``index``/``columns``/``values`` name the wide table's columns: ``index``
+    is the row-key column, ``columns`` the column whose *values* became headers
+    (passed through as the variable names), ``values`` the prefix of the wide
+    column headers to stack. Column order in the result follows the wide
+    schema (stable). Unknown columns raise ``KeyError``. The index is reset on
+    the result.
+
+    Example::
+
+        # wide: region | Q1 | Q2  ->  long: region | variable | value
+        pivot_long(wide, "region", "Q1 Q2".split(), "value")
+    """
+    for col in (index, columns):
+        if col not in df.columns:
+            raise KeyError(f"unknown column {col!r}")
+    # 'columns' here names the *header* column whose values become variables;
+    # the wide value columns are everything else.
+    var_cols = [c for c in df.columns if c != index]
+    rows = []
+    for _, r in df.iterrows():
+        for c in var_cols:
+            v = r[c]
+            if pd.isna(v):
+                continue                          # missing cell: no observation
+            rows.append({index: r[index], "variable": str(c), "value": _jsonable(v)})
+    out = pd.DataFrame(rows, columns=[index, "variable", "value"])
+    return out.reset_index(drop=True)

@@ -5,7 +5,7 @@ import os
 import sys
 
 from .clean import load, drop_null_rows, coerce_numbers, dedupe, sample, filter_rows, merge_frames, sort_rows, concat_frames, rename_columns, fill_nulls, to_records, diff_frames, sample_rows, head_tail, transpose, melt, flatten_columns, upsert
-from .stats import summary, profile, flag_sparse_columns, drop_const_columns, spread, outlier, categories, top, correlate, hist, render_hist, describe, pivot, group_summary, validate_schema, count_rows, pivot_json, running_total, group_apply, lag_lead, group_rank, cumprod, group_filter, quantiles
+from .stats import summary, profile, flag_sparse_columns, drop_const_columns, spread, outlier, categories, top, correlate, hist, render_hist, describe, pivot, group_summary, validate_schema, count_rows, pivot_json, running_total, group_apply, lag_lead, group_rank, cumprod, group_filter, quantiles, group_topn, pivot_long
 
 _GROUP_APPLY_FNS = {
     "range": lambda vs: max(vs) - min(vs),
@@ -355,6 +355,28 @@ def main(argv=None):
     qt.add_argument("--out", metavar="PATH", default=None,
                     help="write the JSON to PATH (.json pretty-prints; other extensions pass through) instead of printing it")
 
+    tn = sub.add_parser("group-topn", help="keep the top-N rows per group by a value")
+    tn.add_argument("file")
+    tn.add_argument("--by", required=True, nargs="+", metavar="COL",
+                    help="group column(s) (composite allowed)")
+    tn.add_argument("--value", required=True, metavar="COL",
+                    help="the numeric column ranked within each group")
+    tn.add_argument("-n", type=int, default=1, metavar="N",
+                    help="how many rows per group to keep (default: 1; must be >= 1)")
+    tn.add_argument("--out", metavar="PATH", default=None,
+                    help="write the ranked table to PATH (CSV) instead of printing it")
+
+    pl = sub.add_parser("pivot-long", help="wide -> long reshape with explicit names")
+    pl.add_argument("file")
+    pl.add_argument("--index", required=True, metavar="COL",
+                    help="the row-key column to keep on every long row")
+    pl.add_argument("--columns", required=True, metavar="COL",
+                    help="the header column whose values become the 'variable' names")
+    pl.add_argument("--values", required=True, metavar="COL",
+                    help="prefix of the wide value columns to stack into 'value' rows")
+    pl.add_argument("--out", metavar="PATH", default=None,
+                    help="write the long table to PATH (CSV) instead of printing it")
+
     pv = sub.add_parser("pivot", help="wide-format summary: index x columns -> aggregated values")
     pv.add_argument("file")
     pv.add_argument("--index", required=True, metavar="COL",
@@ -483,6 +505,25 @@ def main(argv=None):
     elif args.cmd == "flatten":
         df = load(args.file)
         _emit(flatten_columns(df, sep=args.sep).to_csv(index=False), args.out)
+    elif args.cmd == "group-topn":
+        df = load(args.file)
+        try:
+            out = group_topn(df, args.by, args.value, n=args.n)
+        except KeyError as exc:
+            print(f"error: {exc.args[0]}", file=sys.stderr)
+            sys.exit(1)
+        except ValueError as exc:
+            print(f"error: {exc}", file=sys.stderr)
+            sys.exit(2)
+        _emit(out.to_csv(index=False), args.out)
+    elif args.cmd == "pivot-long":
+        df = load(args.file)
+        try:
+            out = pivot_long(df, args.index, args.columns, args.values)
+        except KeyError as exc:
+            print(f"error: {exc.args[0]}", file=sys.stderr)
+            sys.exit(1)
+        _emit(out.to_csv(index=False), args.out)
     elif args.cmd == "group-filter":
         df = load(args.file)
         try:
