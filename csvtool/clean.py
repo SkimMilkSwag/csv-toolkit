@@ -402,3 +402,17 @@ def sample_rows(df: pd.DataFrame, n: int, seed: int = 0) -> pd.DataFrame:
         return df.reset_index(drop=True)
     drawn = df.sample(n, random_state=seed).sort_index()
     return drawn.reset_index(drop=True)
+
+
+def head_tail(df: pd.DataFrame, n: int = 5, tail: bool = False) -> pd.DataFrame:
+    """Return the first (or last) ``n`` rows of ``df``.
+
+    The CLI twin of pandas' ``head``/``tail``: ``tail=True`` takes the LAST
+    ``n`` rows, otherwise the FIRST. ``n`` must be >= 1 (ValueError otherwise);
+    a frame with fewer rows than ``n`` simply returns all of them. The index
+    is reset on the result so callers can treat it as a fresh table.
+    """
+    if n < 1:
+        raise ValueError(f"n must be >= 1, got {n!r}")
+    out = df.tail(n) if tail else df.head(n)
+    return out.reset_index(drop=True)

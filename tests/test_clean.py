@@ -3,7 +3,7 @@ import os, sys, tempfile
 sys.path.insert(0, os.path.dirname(os.path.dirname(__file__)))
 import pytest
 import pandas as pd
-from csvtool.clean import drop_null_rows, coerce_numbers, dedupe, sample, filter_rows, merge_frames, sort_rows, concat_frames, rename_columns, fill_nulls, to_records, diff_frames, sample_rows
+from csvtool.clean import drop_null_rows, coerce_numbers, dedupe, sample, filter_rows, merge_frames, sort_rows, concat_frames, rename_columns, fill_nulls, to_records, diff_frames, sample_rows, head_tail
 from csvtool.stats import profile, infer_type, summary, flag_sparse_columns, drop_const_columns, spread, outlier, categories, top, correlate, describe, pivot, group_summary, validate_schema
 
 
@@ -2462,3 +2462,76 @@ def test_sample_cli_stdin(monkeypatch, capsys):
     main(["sample", "-", "-n", "2", "--seed", "5"])
     lines = _io_read(capsys).strip().splitlines()
     assert len(lines) == 3
+
+
+# --- head-tail command (first/last N rows) -------------------------------------
+
+def test_head_tail_first_n():
+    df = pd.DataFrame({"v": range(10)})
+    out = head_tail(df, 3)
+    assert list(out["v"]) == [0, 1, 2]
+    assert list(out.index) == [0, 1, 2]   # index reset
+
+
+def test_head_tail_last_n():
+    df = pd.DataFrame({"v": range(10)})
+    out = head_tail(df, 3, tail=True)
+    assert list(out["v"]) == [7, 8, 9]
+
+
+def test_head_tail_n_larger_than_frame():
+    df = pd.DataFrame({"v": [1, 2]})
+    assert list(head_tail(df, 100)["v"]) == [1, 2]
+    assert list(head_tail(df, 100, tail=True)["v"]) == [1, 2]
+
+
+def test_head_tail_n_zero_raises():
+    df = pd.DataFrame({"v": [1]})
+    with pytest.raises(ValueError):
+        head_tail(df, 0)
+
+
+def test_head_tail_cli_prints_table(tmp_path, capsys):
+    from csvtool.cli import main
+    f = tmp_path / "data.csv"
+    f.write_text("v\n" + "\n".join(str(i) for i in range(8)) + "\n")
+    main(["head-tail", str(f), "-n", "3"])
+    lines = _io_read(capsys).strip().splitlines()
+    assert [ln for ln in lines[1:]] == ["0", "1", "2"]
+
+
+def test_head_tail_cli_tail_flag(tmp_path, capsys):
+    from csvtool.cli import main
+    f = tmp_path / "data.csv"
+    f.write_text("v\n" + "\n".join(str(i) for i in range(8)) + "\n")
+    main(["head-tail", str(f), "-n", "2", "--tail"])
+    lines = _io_read(capsys).strip().splitlines()
+    assert [ln for ln in lines[1:]] == ["6", "7"]
+
+
+def test_head_tail_cli_default_n_is_five(tmp_path, capsys):
+    from csvtool.cli import main
+    f = tmp_path / "data.csv"
+    f.write_text("v\n" + "\n".join(str(i) for i in range(8)) + "\n")
+    main(["head-tail", str(f)])
+    lines = _io_read(capsys).strip().splitlines()
+    assert [ln for ln in lines[1:]] == ["0", "1", "2", "3", "4"]
+
+
+def test_head_tail_cli_out_writes_file(tmp_path):
+    from csvtool.cli import main
+    f = tmp_path / "data.csv"
+    f.write_text("v\n" + "\n".join(str(i) for i in range(8)) + "\n")
+    dest = tmp_path / "sub" / "slice.csv"
+    main(["head-tail", str(f), "-n", "2", "--out", str(dest)])
+    lines = dest.read_text().strip().splitlines()
+    assert [ln for ln in lines[1:]] == ["0", "1"]
+
+
+def test_head_tail_cli_stdin(monkeypatch, capsys):
+    import io
+    from csvtool.cli import main
+    monkeypatch.setattr("sys.stdin", io.StringIO("v\n" + "\n".join(str(i) for i in range(6)) + "\n"))
+    main(["head-tail", "-", "-n", "2"])
+    lines = _io_read(capsys).strip().splitlines()
+    assert [ln for ln in lines[1:]] == ["0", "1"]

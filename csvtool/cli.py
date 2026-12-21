@@ -4,7 +4,7 @@ import json
 import os
 import sys
 
-from .clean import load, drop_null_rows, coerce_numbers, dedupe, sample, filter_rows, merge_frames, sort_rows, concat_frames, rename_columns, fill_nulls, to_records, diff_frames, sample_rows
+from .clean import load, drop_null_rows, coerce_numbers, dedupe, sample, filter_rows, merge_frames, sort_rows, concat_frames, rename_columns, fill_nulls, to_records, diff_frames, sample_rows, head_tail
 from .stats import summary, profile, flag_sparse_columns, drop_const_columns, spread, outlier, categories, top, correlate, hist, render_hist, describe, pivot, group_summary, validate_schema
 
 
@@ -209,6 +209,15 @@ def main(argv=None):
     sm.add_argument("--out", metavar="PATH", default=None,
                     help="write the sampled table to PATH (CSV) instead of printing it")
 
+    hd = sub.add_parser("head-tail", help="first/last N rows of a table")
+    hd.add_argument("file")
+    hd.add_argument("-n", "--n", type=int, default=5, metavar="N",
+                    help="how many rows to show (default 5)")
+    hd.add_argument("--tail", action="store_true",
+                    help="show the LAST n rows instead of the first")
+    hd.add_argument("--out", metavar="PATH", default=None,
+                    help="write the slice to PATH (CSV) instead of printing it")
+
     pv = sub.add_parser("pivot", help="wide-format summary: index x columns -> aggregated values")
     pv.add_argument("file")
     pv.add_argument("--index", required=True, metavar="COL",
@@ -333,6 +342,10 @@ def main(argv=None):
         except KeyError as exc:
             print(f"error: {exc.args[0]}", file=sys.stderr)
             sys.exit(1)
+        _emit(out.to_csv(index=False), args.out)
+    elif args.cmd == "head-tail":
+        df = load(args.file)
+        out = head_tail(df, args.n, tail=args.tail)
         _emit(out.to_csv(index=False), args.out)
     elif args.cmd == "sample":
         df = load(args.file)
