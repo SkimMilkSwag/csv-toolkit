@@ -5,7 +5,7 @@ import os
 import sys
 
 from .clean import load, drop_null_rows, coerce_numbers, dedupe, sample, filter_rows, merge_frames, sort_rows, concat_frames, rename_columns, fill_nulls, to_records, diff_frames, sample_rows, head_tail, transpose, melt, flatten_columns, upsert
-from .stats import summary, profile, flag_sparse_columns, drop_const_columns, spread, outlier, categories, top, correlate, hist, render_hist, describe, pivot, group_summary, validate_schema, count_rows
+from .stats import summary, profile, flag_sparse_columns, drop_const_columns, spread, outlier, categories, top, correlate, hist, render_hist, describe, pivot, group_summary, validate_schema, count_rows, pivot_json, running_total
 
 
 def _emit(payload: str, out: str | None) -> None:
@@ -257,6 +257,29 @@ def main(argv=None):
     up.add_argument("--out", metavar="PATH", default=None,
                     help="write the upserted table to PATH (CSV) instead of printing it")
 
+    pj = sub.add_parser("pivot-json", help="pivot as JSON with explicit row/col headers")
+    pj.add_argument("file")
+    pj.add_argument("--index", required=True, metavar="COL",
+                    help="the row-key column")
+    pj.add_argument("--columns", required=True, metavar="COL",
+                    help="the column whose distinct values become the JSON 'columns' list")
+    pj.add_argument("--values", required=True, metavar="COL",
+                    help="the numeric column aggregated into each cell")
+    pj.add_argument("--agg", default="mean",
+                    choices=["mean", "sum", "count", "min", "max", "first", "last"],
+                    help="aggregation for each cell (default: mean)")
+    pj.add_argument("--out", metavar="PATH", default=None,
+                    help="write the JSON to PATH (.json pretty-prints; other extensions pass through) instead of printing it")
+
+    rt = sub.add_parser("running-total", help="cumulative sum of a column within groups")
+    rt.add_argument("file")
+    rt.add_argument("--by", required=True, nargs="+", metavar="COL",
+                    help="group column(s) defining the running window (composite allowed)")
+    rt.add_argument("--value", required=True, metavar="COL",
+                    help="the numeric column to accumulate (nulls count as 0 in the chain, stay null in the output)")
+    rt.add_argument("--out", metavar="PATH", default=None,
+                    help="write the table with the added <value>_running column to PATH (CSV) instead of printing it")
+
     pv = sub.add_parser("pivot", help="wide-format summary: index x columns -> aggregated values")
     pv.add_argument("file")
     pv.add_argument("--index", required=True, metavar="COL",
@@ -385,6 +408,22 @@ def main(argv=None):
     elif args.cmd == "flatten":
         df = load(args.file)
         _emit(flatten_columns(df, sep=args.sep).to_csv(index=False), args.out)
+    elif args.cmd == "pivot-json":
+        df = load(args.file)
+        try:
+            payload = pivot_json(df, args.index, args.columns, args.values, agg=args.agg)
+        except KeyError as exc:
+            print(f"error: {exc.args[0]}", file=sys.stderr)
+            sys.exit(1)
+        _emit(_json_payload(payload), args.out)
+    elif args.cmd == "running-total":
+        df = load(args.file)
+        try:
+            out = running_total(df, args.by, args.value)
+        except KeyError as exc:
+            print(f"error: {exc.args[0]}", file=sys.stderr)
+            sys.exit(1)
+        _emit(out.to_csv(index=False), args.out)
     elif args.cmd == "upsert":
         target = load(args.target)
         updates = load(args.updates)

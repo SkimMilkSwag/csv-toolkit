@@ -4,7 +4,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(__file__)))
 import pytest
 import pandas as pd
 from csvtool.clean import drop_null_rows, coerce_numbers, dedupe, sample, filter_rows, merge_frames, sort_rows, concat_frames, rename_columns, fill_nulls, to_records, diff_frames, sample_rows, head_tail, transpose, melt, flatten_columns, upsert
-from csvtool.stats import profile, infer_type, summary, flag_sparse_columns, drop_const_columns, spread, outlier, categories, top, correlate, describe, pivot, group_summary, validate_schema, count_rows
+from csvtool.stats import profile, infer_type, summary, flag_sparse_columns, drop_const_columns, spread, outlier, categories, top, correlate, describe, pivot, group_summary, validate_schema, count_rows, pivot_json, running_total
 
 
 def test_drop_null_rows():
@@ -2881,3 +2881,148 @@ def test_upsert_cli_stdin_target(monkeypatch, capsys):
     main(["upsert", "-", path, "--on", "id"])
     lines = _io_read(capsys).strip().splitlines()
     assert [ln for ln in lines[1:]] == ["1,new"]
+
+
+# --- pivot-json command (pivot as JSON with headers) ----------------------------
+
+def test_pivot_json_shape_and_headers():
+    df = pd.DataFrame({"g": ["a", "a", "b"], "q": ["x", "y", "x"], "v": [1, 2, 3]})
+    out = pivot_json(df, "g", "q", "v")
+    assert out["index"] == "g"
+    assert out["columns"] == ["x", "y"]          # sorted for a stable schema
+    assert len(out["rows"]) == 2
+    assert out["rows"][0] == {"g": "a", "x": 1.0, "y": 2.0}
+
+
+def test_pivot_json_missing_cell_is_none():
+    df = pd.DataFrame({"g": ["a", "b"], "q": ["x", "y"], "v": [1, 3]})
+    out = pivot_json(df, "g", "q", "v")
+    row_a = next(r for r in out["rows"] if r["g"] == "a")
+    row_b = next(r for r in out["rows"] if r["g"] == "b")
+    assert row_a["y"] is None                    # (a, y) has no row -> null
+    assert row_b["x"] is None                    # (b, x) has no row -> null
+
+
+def test_pivot_json_agg_sum():
+    df = pd.DataFrame({"g": ["a", "a"], "q": ["x", "x"], "v": [1, 2]})
+    out = pivot_json(df, "g", "q", "v", agg="sum")
+    assert out["rows"][0]["x"] == 3.0
+
+
+def test_pivot_json_unknown_column_raises():
+    df = pd.DataFrame({"g": ["a"], "q": ["x"], "v": [1]})
+    with pytest.raises(KeyError):
+        pivot_json(df, "nope", "q", "v")
+
+
+def test_pivot_json_unknown_agg_raises():
+    df = pd.DataFrame({"g": ["a"], "q": ["x"], "v": [1]})
+    with pytest.raises(ValueError):
+        pivot_json(df, "g", "q", "v", agg="median")
+
+
+def test_pivot_json_is_json_serialisable():
+    import json
+    df = pd.DataFrame({"g": ["a"], "q": ["x"], "v": [1.5]})
+    s = json.dumps(pivot_json(df, "g", "q", "v"))   # numpy floats must convert
+    assert '"x": 1.5' in s
+
+
+def test_pivot_json_cli_prints_table(tmp_path, capsys):
+    from csvtool.cli import main
+    f = tmp_path / "data.csv"
+    f.write_text("g,q,v\na,x,1\nb,y,2\n")
+    main(["pivot-json", str(f), "--index", "g", "--columns", "q", "--values", "v"])
+    payload = json.loads(_io_read(capsys))
+    assert payload["index"] == "g"
+    assert payload["columns"] == ["x", "y"]
+
+
+def test_pivot_json_cli_out_writes_file(tmp_path):
+    from csvtool.cli import main
+    f = tmp_path / "data.csv"
+    f.write_text("g,q,v\na,x,1\n")
+    dest = tmp_path / "sub" / "out.json"
+    main(["pivot-json", str(f), "--index", "g", "--columns", "q", "--values", "v",
+          "--out", str(dest)])
+    payload = json.loads(dest.read_text())
+    assert payload["rows"][0]["x"] == 1.0
+
+
+def test_pivot_json_cli_unknown_column_exits_one(tmp_path):
+    from csvtool.cli import main
+    f = tmp_path / "data.csv"
+    f.write_text("g,q,v\na,x,1\n")
+    with pytest.raises(SystemExit) as exc:
+        main(["pivot-json", str(f), "--index", "nope", "--columns", "q", "--values", "v"])
+    assert exc.value.code == 1
+
+
+# --- running-total command (cumulative sums within groups) ----------------------
+
+def test_running_total_basic():
+    df = pd.DataFrame({"g": ["a", "a", "b"], "v": [1, 2, 3]})
+    out = running_total(df, "g", "v")
+    assert list(out["v_running"]) == [1.0, 3.0, 3.0]   # resets per group
+
+
+def test_running_total_null_stays_null_in_output():
+    df = pd.DataFrame({"g": ["a", "a"], "v": [1.0, float("nan")]})
+    out = running_total(df, "g", "v")
+    assert out.iloc[0]["v_running"] == 1.0
+    assert pd.isna(out.iloc[1]["v_running"])           # null observation stays visible
+
+
+def test_running_total_composite_groups():
+    df = pd.DataFrame({"k1": ["a", "a", "b"], "k2": ["x", "y", "x"], "v": [1, 2, 3]})
+    out = running_total(df, ["k1", "k2"], "v")
+    assert list(out["v_running"]) == [1.0, 2.0, 3.0]   # each (k1,k2) is its own chain
+
+
+def test_running_total_group_order_is_first_appearance():
+    df = pd.DataFrame({"g": ["b", "a", "b"], "v": [5, 7, 9]})
+    out = running_total(df, "g", "v")
+    assert list(out["v_running"]) == [5.0, 7.0, 14.0]
+
+
+def test_running_total_unknown_column_raises():
+    df = pd.DataFrame({"g": ["a"], "v": [1]})
+    with pytest.raises(KeyError):
+        running_total(df, "nope", "v")
+
+
+def test_running_total_index_reset():
+    df = pd.DataFrame({"g": ["a"], "v": [1]}).set_axis(pd.Index([5]))
+    out = running_total(df, "g", "v")
+    assert list(out.index) == [0]
+
+
+def test_running_total_cli_prints_table(tmp_path, capsys):
+    from csvtool.cli import main
+    f = tmp_path / "data.csv"
+    f.write_text("g,v\na,1\nb,2\n")
+    main(["running-total", str(f), "--by", "g", "--value", "v"])
+    lines = _io_read(capsys).strip().splitlines()
+    assert lines[0] == "g,v,v_running"
+    # pandas writes integer-valued floats without the .0 suffix
+    assert [ln for ln in lines[1:]] == ["a,1,1", "b,2,2"]
+
+
+def test_running_total_cli_out_writes_file(tmp_path):
+    from csvtool.cli import main
+    f = tmp_path / "data.csv"
+    f.write_text("g,v\na,4\n")
+    dest = tmp_path / "sub" / "rt.csv"
+    main(["running-total", str(f), "--by", "g", "--value", "v", "--out", str(dest)])
+    lines = dest.read_text().strip().splitlines()
+    # pandas writes the numeric column with its native formatting (4, not 4.0)
+    assert [ln for ln in lines[1:]] == ["a,4,4"]
+
+
+def test_running_total_cli_unknown_column_exits_one(tmp_path):
+    from csvtool.cli import main
+    f = tmp_path / "data.csv"
+    f.write_text("g,v\na,1\n")
+    with pytest.raises(SystemExit) as exc:
+        main(["running-total", str(f), "--by", "nope", "--value", "v"])
+    assert exc.value.code == 1

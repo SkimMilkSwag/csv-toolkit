@@ -641,3 +641,71 @@ def count_rows(df: pd.DataFrame) -> dict:
         "rows": int(len(df)),
         "columns": {col: int(df[col].count()) for col in df.columns},
     }
+
+
+def _jsonable(v):
+    """Convert numpy scalars to Python natives so json.dumps accepts them."""
+    if hasattr(v, "item"):
+        return v.item()
+    return v
+
+
+def pivot_json(df: pd.DataFrame, index: str, columns: str, values: str,
+               agg: str = "mean") -> dict:
+    """Pivot as a JSON-ready dict with explicit row/col headers.
+
+    Same aggregation contract as :func:`pivot`, but the result is a dict:
+
+        {"index": <name>, "columns": [...], "rows": [{"<index>": v, ...}]}
+
+    so a consumer gets the schema (which column is the index, which are the
+    pivoted values) alongside the data — the shape a JSON API wants. Column
+    order is sorted for a stable schema; each row dict carries the index
+    value under its own key plus one key per pivoted column (NaN cells become
+    ``None`` so the JSON stays serialisable).
+
+    Raises ``KeyError`` for unknown columns, ``ValueError`` for an unknown
+    agg name (same guards as :func:`pivot`).
+    """
+    wide = pivot(df, index, columns, values, agg=agg)
+    cols = [str(c) for c in wide.columns]
+    rows = []
+    for idx_val, r in wide.iterrows():
+        row = {index: idx_val}
+        for c in cols:
+            v = r[c] if c in r.index else None
+            row[c] = None if (v is None or pd.isna(v)) else _jsonable(v)
+        rows.append(row)
+    return {"index": index, "columns": cols, "rows": rows}
+
+
+def running_total(df: pd.DataFrame, by: str, value: str) -> pd.DataFrame:
+    """Running (cumulative) total of ``value`` within groups defined by ``by``.
+
+    Returns a copy of ``df`` with an added column ``<value>_running`` holding
+    the cumulative sum of ``value`` over rows in ``by``-group order, sorted by
+    the group key then by original row order (stable — ties keep file order).
+    Null values count as 0 for the running sum (a missing observation doesn't
+    break the chain) but stay null in the output column so the caller can see
+    what was missing.
+
+    ``by`` may name one or more columns (composite groups, joined with ``|``
+    internally). Unknown columns raise ``KeyError``. The index is reset on
+    the result.
+    """
+    keys = [by] if isinstance(by, str) else list(by)
+    for col in keys + [value]:
+        if col not in df.columns:
+            raise KeyError(f"column {col!r} missing")
+    out = df.copy().reset_index(drop=True)
+    grp = out[keys].astype(str).agg("|".join, axis=1) if len(keys) > 1 else out[keys[0]].astype(str)
+    vals = pd.to_numeric(out[value], errors="coerce").fillna(0.0)
+    result = []
+    for g in grp.unique():                       # group order = first appearance
+        mask = grp == g
+        cum = vals[mask].cumsum()
+        result.append(cum)
+    out["_run"] = pd.concat(result).sort_index() if len(keys) else vals.cumsum()
+    # null-aware: where the original value was null, keep it null
+    out[value + "_running"] = out["_run"].where(out[value].notna())
+    return out.drop(columns=["_run"]).reset_index(drop=True)
