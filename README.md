@@ -48,6 +48,8 @@ pip install -e .
 | `sample` | random row subset (reproducible with `--seed`) |
 | `head-tail` | first/last N rows of a table |
 | `count` | row count + per-column non-null counts as JSON |
+| `transpose` | swap rows and columns |
+| `melt` | wide -> long format (stack columns into rows) |
 | `describe` | per-numeric-column count/mean/std/min/quartiles/max as JSON |
 
 Most commands accept `--out PATH` to file the result instead of printing it
@@ -197,15 +199,30 @@ csvtool head-tail data.csv -n 3 --tail
 
 # Row count + per-column non-null counts as JSON (nulls skipped)
 csvtool count data.csv
+
+# Swap rows and columns (the wide-format flip)
+csvtool transpose data.csv
+
+# Wide -> long: stack the named value columns into rows, keeping the id
+# columns on every row (--var-name/--value-name rename the output columns)
+csvtool melt data.csv --id-vars name --value-vars q1 q2
 ```
 
 ## Usage (library)
 
+Every CLI command is a thin wrapper over a library function — the same
+helpers work from a notebook or script:
+
 ```python
-from csvtool.clean import (load, drop_null_rows, coerce_numbers, filter_rows,
-                           merge_frames, sort_rows, concat_frames, rename_columns,
-                           fill_nulls)
-from csvtool.stats import summary, top_categories, profile, pivot, group_summary
+from csvtool.clean import (load, drop_null_rows, coerce_numbers, dedupe,
+                           sample, filter_rows, merge_frames, sort_rows,
+                           concat_frames, rename_columns, fill_nulls,
+                           to_records, diff_frames, sample_rows, head_tail,
+                           transpose, melt)
+from csvtool.stats import (summary, top_categories, profile, spread, outlier,
+                           correlate, categories, top, hist, render_hist,
+                           describe, pivot, group_summary, validate_schema,
+                           count_rows, infer_type)
 
 df = load("data.csv")
 df = coerce_numbers(drop_null_rows(df))
@@ -213,9 +230,15 @@ big = filter_rows(df, "price", ">", 10)   # row predicate by column comparison
 joined = merge_frames(df, other, "id")    # SQL-style join on a key column
 ordered = sort_rows(joined, "price")      # multi-key ordering
 wide = pivot(ordered, "region", "quarter", "amount")   # long -> wide summary
+long = melt(wide, "region", ["Q1", "Q2"])              # wide -> long again
 print(summary(big))
 print(top_categories(df, "category"))
 ```
+
+The cleaning helpers (`clean.py`) all reset the index on their result, so a
+helper's output is always a fresh table you can chain into the next one. The
+report helpers (`stats.py`) return JSON-serialisable dicts/lists — the CLI
+just pretty-prints them.
 
 ## Tests
 
