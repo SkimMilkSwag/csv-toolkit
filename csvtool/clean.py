@@ -114,3 +114,34 @@ def filter_rows(df: pd.DataFrame, col: str, op: str, value) -> pd.DataFrame:
     # comparison propagate NaN into the mask.
     mask = ops[op](s, value) & s.notna()
     return df[mask].reset_index(drop=True)
+
+
+def merge_frames(left: pd.DataFrame, right: pd.DataFrame, on, how: str = "inner",
+                 suffixes=("_x", "_y")) -> pd.DataFrame:
+    """Combine two frames on a key column (or columns) — the SQL-style join.
+
+    ``on`` names the key column(s) shared by both frames; ``how`` is one of
+    ``inner`` (keep only matched keys), ``left`` / ``right`` (keep every row
+    of one side, filling unmatched cells with NaN) or ``outer`` (keep every
+    key from either side). Overlapping non-key columns get ``suffixes`` so
+    the result stays unambiguous.
+
+    A key column missing from either frame raises ``KeyError`` (a typo should
+    not silently produce an empty table — same contract as :func:`filter_rows`);
+    an unknown ``how`` raises ``ValueError``. The index is reset on the result
+    so callers can treat it as a fresh table, matching :func:`dedupe`.
+    """
+    if isinstance(on, str):
+        keys = [on]
+    else:
+        keys = list(on)
+    for col in keys:
+        if col not in left.columns:
+            raise KeyError(f"left frame has no column {col!r}")
+        if col not in right.columns:
+            raise KeyError(f"right frame has no column {col!r}")
+    valid = {"inner", "left", "right", "outer"}
+    if how not in valid:
+        raise ValueError(f"unknown how {how!r} (expected one of {', '.join(sorted(valid))})")
+    out = left.merge(right, on=keys, how=how, suffixes=suffixes)
+    return out.reset_index(drop=True)

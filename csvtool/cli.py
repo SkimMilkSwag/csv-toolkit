@@ -4,7 +4,7 @@ import json
 import os
 import sys
 
-from .clean import load, drop_null_rows, coerce_numbers, dedupe, sample, filter_rows
+from .clean import load, drop_null_rows, coerce_numbers, dedupe, sample, filter_rows, merge_frames
 from .stats import summary, profile, flag_sparse_columns, drop_const_columns, spread, outlier, categories, top, correlate, hist, render_hist, describe
 
 
@@ -144,6 +144,18 @@ def main(argv=None):
     fl.add_argument("--out", metavar="PATH", default=None,
                     help="write the filtered table to PATH (CSV) instead of printing it")
 
+    mj = sub.add_parser("merge", help="combine two CSVs on a key column (SQL-style join)")
+    mj.add_argument("left")
+    mj.add_argument("right")
+    mj.add_argument("--on", required=True, nargs="+", metavar="COL",
+                    help="key column(s) shared by both frames (repeat for composite keys)")
+    mj.add_argument("--how", default="inner", choices=["inner", "left", "right", "outer"],
+                    help="join type (default: inner — keep only matched keys)")
+    mj.add_argument("--suffixes", nargs=2, default=["_x", "_y"], metavar=("S1", "S2"),
+                    help="suffixes for overlapping non-key columns (default: _x _y)")
+    mj.add_argument("--out", metavar="PATH", default=None,
+                    help="write the merged table to PATH (CSV) instead of printing it")
+
     ds = sub.add_parser("describe", help="per-numeric-column count/mean/std/min/quartiles/max as JSON")
     ds.add_argument("file")
     ds.add_argument("--columns", nargs="+", metavar="COL",
@@ -222,6 +234,16 @@ def main(argv=None):
             sys.exit(3)
         try:
             out = filter_rows(df, args.column, args.op, args.value)
+        except KeyError as exc:
+            print(f"error: {exc.args[0]}", file=sys.stderr)
+            sys.exit(1)
+        _emit(out.to_csv(index=False), args.out)
+    elif args.cmd == "merge":
+        left = load(args.left)
+        right = load(args.right)
+        try:
+            out = merge_frames(left, right, args.on, how=args.how,
+                               suffixes=tuple(args.suffixes))
         except KeyError as exc:
             print(f"error: {exc.args[0]}", file=sys.stderr)
             sys.exit(1)

@@ -3,7 +3,7 @@ import os, sys, tempfile
 sys.path.insert(0, os.path.dirname(os.path.dirname(__file__)))
 import pytest
 import pandas as pd
-from csvtool.clean import drop_null_rows, coerce_numbers, dedupe, sample, filter_rows
+from csvtool.clean import drop_null_rows, coerce_numbers, dedupe, sample, filter_rows, merge_frames
 from csvtool.stats import profile, infer_type, summary, flag_sparse_columns, drop_const_columns, spread, outlier, categories, top, correlate, describe
 
 
@@ -1382,3 +1382,141 @@ def test_describe_cli_stdin(monkeypatch, capsys):
     main(["describe", "-"])
     out = json.loads(_io_read(capsys))
     assert out["a"]["mean"] == 2.0 and out["a"]["count"] == 2
+
+
+# --- merge command (combine two CSVs on a key column) -------------------------
+
+def test_merge_frames_inner_default():
+    left = pd.DataFrame({"id": [1, 2, 3], "a": ["x", "y", "z"]})
+    right = pd.DataFrame({"id": [2, 3, 4], "b": [10, 20, 30]})
+    out = merge_frames(left, right, "id")
+    # inner: only keys present in BOTH frames survive
+    assert list(out["id"]) == [2, 3]
+    assert list(out["a"]) == ["y", "z"]
+    assert list(out["b"]) == [10, 20]
+
+
+def test_merge_frames_left_right_outer():
+    left = pd.DataFrame({"id": [1, 2], "a": ["x", "y"]})
+    right = pd.DataFrame({"id": [2, 3], "b": [10, 20]})
+    out_l = merge_frames(left, right, "id", how="left")
+    assert list(out_l["id"]) == [1, 2]
+    assert pd.isna(out_l.iloc[0]["b"])          # unmatched left row gets NaN
+    out_r = merge_frames(left, right, "id", how="right")
+    assert list(out_r["id"]) == [2, 3]
+    assert pd.isna(out_r.iloc[1]["a"])
+    out_o = merge_frames(left, right, "id", how="outer")
+    assert sorted(out_o["id"].tolist()) == [1, 2, 3]
+
+
+def test_merge_frames_composite_key():
+    left = pd.DataFrame({"k1": [1, 1, 2], "k2": ["a", "b", "a"], "v": [10, 20, 30]})
+    right = pd.DataFrame({"k1": [1, 2], "k2": ["a", "a"], "w": [1.5, 2.5]})
+    out = merge_frames(left, right, ["k1", "k2"])
+    # only (1, a) and (2, a) match
+    assert len(out) == 2
+    assert list(out["v"]) == [10, 30]
+    assert list(out["w"]) == [1.5, 2.5]
+
+
+def test_merge_frames_suffixes_on_overlap():
+    left = pd.DataFrame({"id": [1], "score": ["low"]})
+    right = pd.DataFrame({"id": [1], "score": ["high"]})
+    out = merge_frames(left, right, "id")
+    assert "score_x" in out.columns and "score_y" in out.columns
+    assert out.iloc[0]["score_x"] == "low" and out.iloc[0]["score_y"] == "high"
+    # custom suffixes travel through too
+    out2 = merge_frames(left, right, "id", suffixes=("_l", "_r"))
+    assert "score_l" in out2.columns and "score_r" in out2.columns
+
+
+def test_merge_frames_missing_key_raises():
+    left = pd.DataFrame({"id": [1]})
+    right = pd.DataFrame({"sid": [1], "b": [2]})
+    with pytest.raises(KeyError):
+        merge_frames(left, right, "id")          # right has no 'id'
+    with pytest.raises(KeyError):
+        merge_frames(left, right, ["nope"])      # neither frame has it
+
+
+def test_merge_frames_unknown_how_raises():
+    left = pd.DataFrame({"id": [1]})
+    right = pd.DataFrame({"id": [1]})
+    with pytest.raises(ValueError):
+        merge_frames(left, right, "id", how="cross")
+
+
+def test_merge_frames_empty_frames():
+    left = pd.DataFrame({"id": [], "a": []})
+    right = pd.DataFrame({"id": [], "b": []})
+    out = merge_frames(left, right, "id")
+    # empty merge: no rows, but the key column plus both payload columns survive
+    assert len(out) == 0
+    assert set(out.columns) == {"id", "a", "b"}
+
+
+def test_merge_cli_prints_table(tmp_path, capsys):
+    from csvtool.cli import main
+    l = tmp_path / "left.csv"
+    r = tmp_path / "right.csv"
+    l.write_text("id,name\n1,alice\n2,bob\n")
+    r.write_text("id,score\n2,90\n3,85\n")
+    main(["merge", str(l), str(r), "--on", "id"])
+    lines = _io_read(capsys).strip().splitlines()
+    assert lines[0] == "id,name,score"
+    assert [ln for ln in lines[1:]] == ["2,bob,90"]
+
+
+def test_merge_cli_how_flag(tmp_path, capsys):
+    from csvtool.cli import main
+    l = tmp_path / "left.csv"
+    r = tmp_path / "right.csv"
+    l.write_text("id,name\n1,alice\n2,bob\n")
+    r.write_text("id,score\n2,90\n")
+    main(["merge", str(l), str(r), "--on", "id", "--how", "left"])
+    lines = _io_read(capsys).strip().splitlines()
+    # left join keeps alice with an empty score cell; bob's score is float
+    # (the NaN column forces float dtype), so it renders as 90.0
+    assert [ln for ln in lines[1:]] == ["1,alice,", "2,bob,90.0"]
+
+
+def test_merge_cli_out_writes_file(tmp_path):
+    from csvtool.cli import main
+    l = tmp_path / "left.csv"
+    r = tmp_path / "right.csv"
+    l.write_text("id,v\n1,a\n")
+    r.write_text("id,w\n1,b\n")
+    dest = tmp_path / "sub" / "merged.csv"
+    main(["merge", str(l), str(r), "--on", "id", "--out", str(dest)])
+    lines = dest.read_text().strip().splitlines()
+    assert lines == ["id,v,w", "1,a,b"]
+
+
+def test_merge_cli_missing_key_exits_one(tmp_path):
+    from csvtool.cli import main
+    l = tmp_path / "left.csv"
+    r = tmp_path / "right.csv"
+    l.write_text("id,v\n1,a\n")
+    r.write_text("sid,w\n1,b\n")
+    with pytest.raises(SystemExit) as exc:
+        main(["merge", str(l), str(r), "--on", "id"])
+    assert exc.value.code == 1
+
+
+def test_merge_cli_stdin_left(monkeypatch, capsys):
+    import io
+    from csvtool.cli import main
+    l = tmp_path_like = None
+    monkeypatch.setattr("sys.stdin", io.StringIO("id,v\n1,a\n2,b\n"))
+    r = _tmp_right(capsys)
+    main(["merge", "-", str(r), "--on", "id"])
+    lines = _io_read(capsys).strip().splitlines()
+    assert [ln for ln in lines[1:]] == ["1,a,x"]
+
+
+def _tmp_right(capsys):
+    import tempfile, os
+    fd, path = tempfile.mkstemp(suffix=".csv")
+    with os.fdopen(fd, "w") as f:
+        f.write("id,v\n1,x\n")
+    return path
