@@ -275,6 +275,29 @@ helper's output is always a fresh table you can chain into the next one. The
 report helpers (`stats.py`) return JSON-serialisable dicts/lists — the CLI
 just pretty-prints them.
 
+## Performance notes
+
+The toolkit is built for tables up to a few hundred thousand rows — the size
+where pandas is fast and the CLI stays honest. A few notes for when it matters:
+
+- **`load()` reads the whole file.** There is no chunking; a 10k-row CSV loads
+  in milliseconds, a 10M-row one will make you wait. For big files, use
+  `summary --sample N` (i.i.d. sample) or filter first with `filter`.
+- **Group commands iterate groups in Python** (`group_rank`, `group_topn`,
+  `running_total`, `cumprod`, `lag_lead`, `group_apply`, `group_filter`). That
+  is O(groups × rows-in-group) with pandas overhead per group — fine for tens
+  of groups, slow for thousands. The vectorised twins (`pivot`, `groupby`) use
+  pandas' C paths and stay fast at any group count.
+- **`diff` and `merge` build key-index dicts** — O(rows) memory, no surprise
+  there, but composite keys stringify every row, so a wide composite key on a
+  huge table is the first thing to profile.
+- **Every helper resets the index.** Chaining ten commands means ten index
+  resets; each is cheap (a `range` index), but it's why no helper preserves an
+  exotic index — the contract is "fresh table in, fresh table out".
+
+If a command ever feels slow on your data, the fix is usually an earlier
+`filter` or a `--sample`, not a faster implementation.
+
 ## Recipes
 
 End-to-end pipelines showing commands chaining (each is a one-liner on the CLI):
