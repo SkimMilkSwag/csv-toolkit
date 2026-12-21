@@ -382,3 +382,23 @@ def _cells_equal(a, b) -> bool:
         if math.isnan(a) and math.isnan(b):
             return True
     return a == b
+
+
+def sample_rows(df: pd.DataFrame, n: int, seed: int = 0) -> pd.DataFrame:
+    """Return a random row subset of at most ``n`` rows (reproducible).
+
+    The i.i.d. row sampler behind ``csvtool sample``: for a frame with more
+    rows than ``n``, draw ``n`` rows with ``random_state=seed`` and restore
+    their original order (so the sample reads like the file, not like a
+    shuffle); a frame with ``<= n`` rows is returned as-is with its index
+    reset. The same ``seed`` on the same frame always yields the same sample
+    — that reproducibility is the point (pinned by a test).
+
+    ``n`` must be >= 1; anything else raises ``ValueError``.
+    """
+    if n < 1:
+        raise ValueError(f"n must be >= 1, got {n!r}")
+    if len(df) <= n:
+        return df.reset_index(drop=True)
+    drawn = df.sample(n, random_state=seed).sort_index()
+    return drawn.reset_index(drop=True)

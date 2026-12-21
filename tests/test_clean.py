@@ -3,7 +3,7 @@ import os, sys, tempfile
 sys.path.insert(0, os.path.dirname(os.path.dirname(__file__)))
 import pytest
 import pandas as pd
-from csvtool.clean import drop_null_rows, coerce_numbers, dedupe, sample, filter_rows, merge_frames, sort_rows, concat_frames, rename_columns, fill_nulls, to_records, diff_frames
+from csvtool.clean import drop_null_rows, coerce_numbers, dedupe, sample, filter_rows, merge_frames, sort_rows, concat_frames, rename_columns, fill_nulls, to_records, diff_frames, sample_rows
 from csvtool.stats import profile, infer_type, summary, flag_sparse_columns, drop_const_columns, spread, outlier, categories, top, correlate, describe, pivot, group_summary, validate_schema
 
 
@@ -2385,3 +2385,80 @@ def test_diff_cli_stdin_before(monkeypatch, capsys):
     main(["diff", "-", path, "--on", "id"])
     report = json.loads(_io_read(capsys))
     assert report["changed"]["1"]["v"] == {"before": "x", "after": "y"}
+
+
+# --- sample command (random row subset, reproducible) --------------------------
+
+def test_sample_rows_reproducible_with_seed():
+    df = pd.DataFrame({"v": range(100)})
+    s1 = sample_rows(df, 5, seed=42)
+    s2 = sample_rows(df, 5, seed=42)
+    assert list(s1["v"]) == list(s2["v"])
+
+
+def test_sample_rows_different_seeds_differ():
+    df = pd.DataFrame({"v": range(100)})
+    s1 = sample_rows(df, 5, seed=1)
+    s2 = sample_rows(df, 5, seed=2)
+    assert list(s1["v"]) != list(s2["v"])
+
+
+def test_sample_rows_small_frame_passthrough():
+    df = pd.DataFrame({"v": [1, 2]})
+    out = sample_rows(df, 10)
+    assert list(out["v"]) == [1, 2]
+    assert list(out.index) == [0, 1]   # index reset
+
+
+def test_sample_rows_preserves_original_order():
+    """Drawn rows come back in their original file order, not shuffle order."""
+    df = pd.DataFrame({"v": range(50)})
+    out = sample_rows(df, 5, seed=3)
+    vals = list(out["v"])
+    assert vals == sorted(vals)
+
+
+def test_sample_rows_n_zero_raises():
+    df = pd.DataFrame({"v": [1]})
+    with pytest.raises(ValueError):
+        sample_rows(df, 0)
+
+
+def test_sample_cli_prints_table(tmp_path, capsys):
+    from csvtool.cli import main
+    f = tmp_path / "data.csv"
+    f.write_text("v\n" + "\n".join(str(i) for i in range(10)) + "\n")
+    main(["sample", str(f), "-n", "3", "--seed", "42"])
+    lines = _io_read(capsys).strip().splitlines()
+    assert len(lines) == 4                # header + 3 rows
+    assert lines[0] == "v"
+
+
+def test_sample_cli_seed_reproducible(tmp_path, capsys):
+    from csvtool.cli import main
+    f = tmp_path / "data.csv"
+    f.write_text("v\n" + "\n".join(str(i) for i in range(10)) + "\n")
+    main(["sample", str(f), "-n", "3", "--seed", "7"])
+    first = _io_read(capsys)
+    main(["sample", str(f), "-n", "3", "--seed", "7"])
+    second = _io_read(capsys)
+    assert first == second
+
+
+def test_sample_cli_out_writes_file(tmp_path):
+    from csvtool.cli import main
+    f = tmp_path / "data.csv"
+    f.write_text("v\n" + "\n".join(str(i) for i in range(10)) + "\n")
+    dest = tmp_path / "sub" / "sampled.csv"
+    main(["sample", str(f), "-n", "2", "--seed", "1", "--out", str(dest)])
+    lines = dest.read_text().strip().splitlines()
+    assert len(lines) == 3                # header + 2 rows
+
+
+def test_sample_cli_stdin(monkeypatch, capsys):
+    import io
+    from csvtool.cli import main
+    monkeypatch.setattr("sys.stdin", io.StringIO("v\n" + "\n".join(str(i) for i in range(8)) + "\n"))
+    main(["sample", "-", "-n", "2", "--seed", "5"])
+    lines = _io_read(capsys).strip().splitlines()
+    assert len(lines) == 3
