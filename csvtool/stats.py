@@ -487,3 +487,33 @@ def render_hist(
         lines.extend(_bin_rows([float(e) for e in info["edges"]], info["counts"], scale))
         lines.append("")
     return "\n".join(lines).rstrip("\n") + "\n"
+
+
+def pivot(df: pd.DataFrame, index: str, columns: str, values: str,
+          agg: str = "mean") -> pd.DataFrame:
+    """Reshape long-format rows into a wide summary table.
+
+    ``index`` is the row key, ``columns`` the column whose distinct values
+    become the new column headers, ``values`` the numeric column to aggregate
+    into each cell. ``agg`` is one of pandas' aggregation names — ``mean``
+    (default), ``sum``, ``count``, ``min``, ``max``, ``first``, ``last``.
+
+    Cells with no matching row stay NaN (the pivot keeps the full cross of
+    index x column values, like SQL's FULL OUTER JOIN on the two keys). An
+    unknown column raises ``KeyError``; an unknown ``agg`` raises
+    ``ValueError``. The result's columns are sorted for a stable schema and
+    its index is named after ``index``.
+    """
+    for col in (index, columns, values):
+        if col not in df.columns:
+            raise KeyError(f"unknown column {col!r}")
+    valid = {"mean", "sum", "count", "min", "max", "first", "last"}
+    if agg not in valid:
+        raise ValueError(f"unknown agg {agg!r} (expected one of {', '.join(sorted(valid))})")
+    out = df.pivot_table(index=index, columns=columns, values=values, aggfunc=agg)
+    # pivot_table sorts both axes by default; pin it explicitly so the schema
+    # is stable regardless of pandas version behaviour.
+    out = out.sort_index()
+    out.columns = sorted(out.columns, key=str)
+    out.index.name = index
+    return out

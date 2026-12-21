@@ -5,7 +5,7 @@ import os
 import sys
 
 from .clean import load, drop_null_rows, coerce_numbers, dedupe, sample, filter_rows, merge_frames, sort_rows, concat_frames
-from .stats import summary, profile, flag_sparse_columns, drop_const_columns, spread, outlier, categories, top, correlate, hist, render_hist, describe
+from .stats import summary, profile, flag_sparse_columns, drop_const_columns, spread, outlier, categories, top, correlate, hist, render_hist, describe, pivot
 
 
 def _emit(payload: str, out: str | None) -> None:
@@ -144,6 +144,20 @@ def main(argv=None):
     fl.add_argument("--out", metavar="PATH", default=None,
                     help="write the filtered table to PATH (CSV) instead of printing it")
 
+    pv = sub.add_parser("pivot", help="wide-format summary: index x columns -> aggregated values")
+    pv.add_argument("file")
+    pv.add_argument("--index", required=True, metavar="COL",
+                    help="the row-key column")
+    pv.add_argument("--columns", required=True, metavar="COL",
+                    help="the column whose distinct values become the new headers")
+    pv.add_argument("--values", required=True, metavar="COL",
+                    help="the numeric column aggregated into each cell")
+    pv.add_argument("--agg", default="mean",
+                    choices=["mean", "sum", "count", "min", "max", "first", "last"],
+                    help="aggregation per cell (default: mean)")
+    pv.add_argument("--out", metavar="PATH", default=None,
+                    help="write the pivoted table to PATH (CSV) instead of printing it")
+
     so = sub.add_parser("sort", help="order rows by one or more columns")
     so.add_argument("file")
     so.add_argument("--by", required=True, nargs="+", metavar="COL",
@@ -255,6 +269,14 @@ def main(argv=None):
             print(f"error: {exc.args[0]}", file=sys.stderr)
             sys.exit(1)
         _emit(out.to_csv(index=False), args.out)
+    elif args.cmd == "pivot":
+        df = load(args.file)
+        try:
+            out = pivot(df, args.index, args.columns, args.values, agg=args.agg)
+        except KeyError as exc:
+            print(f"error: {exc.args[0]}", file=sys.stderr)
+            sys.exit(1)
+        _emit(out.to_csv(), args.out)
     elif args.cmd == "sort":
         df = load(args.file)
         orders = [col not in args.desc for col in args.by]

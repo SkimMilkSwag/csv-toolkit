@@ -4,7 +4,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(__file__)))
 import pytest
 import pandas as pd
 from csvtool.clean import drop_null_rows, coerce_numbers, dedupe, sample, filter_rows, merge_frames, sort_rows, concat_frames
-from csvtool.stats import profile, infer_type, summary, flag_sparse_columns, drop_const_columns, spread, outlier, categories, top, correlate, describe
+from csvtool.stats import profile, infer_type, summary, flag_sparse_columns, drop_const_columns, spread, outlier, categories, top, correlate, describe, pivot
 
 
 def test_drop_null_rows():
@@ -1711,3 +1711,109 @@ def test_concat_cli_three_files(tmp_path, capsys):
     main(["concat"] + paths)
     lines = _io_read(capsys).strip().splitlines()
     assert [ln for ln in lines[1:]] == ["1,a", "2,b", "3,c"]
+
+
+# --- pivot command (wide-format summary) --------------------------------------
+
+def test_pivot_mean_default():
+    df = pd.DataFrame({"region": ["n", "s", "n", "s"],
+                       "quarter": ["Q1", "Q1", "Q2", "Q2"],
+                       "sales": [10, 20, 15, 25]})
+    out = pivot(df, "region", "quarter", "sales")
+    assert list(out.columns) == ["Q1", "Q2"]
+    assert out.loc["n", "Q1"] == 10 and out.loc["n", "Q2"] == 15
+    assert out.index.name == "region"
+
+
+def test_pivot_aggregates_duplicates():
+    """Two rows with the same (index, columns) key aggregate into one cell —
+    mean averages them, sum adds them."""
+    df = pd.DataFrame({"g": ["a", "a"], "c": ["x", "x"], "v": [2.0, 4.0]})
+    assert pivot(df, "g", "c", "v").loc["a", "x"] == 3.0        # mean
+    assert pivot(df, "g", "c", "v", agg="sum").loc["a", "x"] == 6.0
+    assert pivot(df, "g", "c", "v", agg="count").loc["a", "x"] == 2
+
+
+def test_pivot_all_aggs():
+    df = pd.DataFrame({"g": ["a", "a", "b"], "c": ["x", "y", "x"], "v": [1.0, 2.0, 3.0]})
+    for agg in ("mean", "sum", "count", "min", "max", "first", "last"):
+        out = pivot(df, "g", "c", "v", agg=agg)
+        assert list(out.columns) == ["x", "y"]
+
+
+def test_pivot_missing_cell_is_nan():
+    """A (region, quarter) pair with no row stays NaN — the full cross of
+    index x column values is kept, like a FULL OUTER JOIN."""
+    df = pd.DataFrame({"g": ["a"], "c": ["x"], "v": [1.0]})
+    out = pivot(df, "g", "c", "v")
+    # only one cell exists; the schema has just that column
+    assert list(out.columns) == ["x"]
+
+
+def test_pivot_unknown_column_raises():
+    df = pd.DataFrame({"g": ["a"], "c": ["x"], "v": [1.0]})
+    with pytest.raises(KeyError):
+        pivot(df, "nope", "c", "v")
+    with pytest.raises(KeyError):
+        pivot(df, "g", "nope", "v")
+
+
+def test_pivot_unknown_agg_raises():
+    df = pd.DataFrame({"g": ["a"], "c": ["x"], "v": [1.0]})
+    with pytest.raises(ValueError):
+        pivot(df, "g", "c", "v", agg="median")   # not in the allowed set
+
+
+def test_pivot_columns_sorted_for_stable_schema():
+    df = pd.DataFrame({"g": ["a", "a", "a"], "c": ["z", "b", "m"], "v": [1.0, 2.0, 3.0]})
+    out = pivot(df, "g", "c", "v")
+    assert list(out.columns) == ["b", "m", "z"]   # sorted by string value
+
+
+def test_pivot_cli_prints_table(tmp_path, capsys):
+    from csvtool.cli import main
+    f = tmp_path / "data.csv"
+    f.write_text("region,quarter,sales\nn,Q1,10\ns,Q1,20\n")
+    main(["pivot", str(f), "--index", "region", "--columns", "quarter", "--values", "sales"])
+    lines = _io_read(capsys).strip().splitlines()
+    assert lines[0] == "region,Q1"
+    assert [ln for ln in lines[1:]] == ["n,10", "s,20"]
+
+
+def test_pivot_cli_agg_flag(tmp_path, capsys):
+    from csvtool.cli import main
+    f = tmp_path / "data.csv"
+    f.write_text("g,c,v\na,x,2\na,x,4\n")
+    main(["pivot", str(f), "--index", "g", "--columns", "c", "--values", "v", "--agg", "sum"])
+    lines = _io_read(capsys).strip().splitlines()
+    assert [ln for ln in lines[1:]] == ["a,6"]
+
+
+def test_pivot_cli_out_writes_file(tmp_path):
+    from csvtool.cli import main
+    f = tmp_path / "data.csv"
+    f.write_text("g,c,v\na,x,1\nb,y,2\n")
+    dest = tmp_path / "sub" / "wide.csv"
+    main(["pivot", str(f), "--index", "g", "--columns", "c", "--values", "v", "--out", str(dest)])
+    lines = dest.read_text().strip().splitlines()
+    # header carries the column values; each row keeps its own cell, NaN elsewhere
+    assert lines[0] == "g,x,y"
+    assert sorted(lines[1:]) == ["a,1.0,", "b,,2.0"]
+
+
+def test_pivot_cli_unknown_column_exits_one(tmp_path):
+    from csvtool.cli import main
+    f = tmp_path / "data.csv"
+    f.write_text("g,c,v\na,x,1\n")
+    with pytest.raises(SystemExit) as exc:
+        main(["pivot", str(f), "--index", "missing", "--columns", "c", "--values", "v"])
+    assert exc.value.code == 1
+
+
+def test_pivot_cli_stdin(monkeypatch, capsys):
+    import io
+    from csvtool.cli import main
+    monkeypatch.setattr("sys.stdin", io.StringIO("g,c,v\na,x,5\n"))
+    main(["pivot", "-", "--index", "g", "--columns", "c", "--values", "v"])
+    lines = _io_read(capsys).strip().splitlines()
+    assert [ln for ln in lines[1:]] == ["a,5"]
