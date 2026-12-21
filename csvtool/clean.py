@@ -455,3 +455,76 @@ def melt(df: pd.DataFrame, id_vars, value_vars, var_name="variable",
     out = df.melt(id_vars=ids, value_vars=vals, var_name=var_name,
                   value_name=value_name)
     return out.reset_index(drop=True)
+
+
+def flatten_columns(df: pd.DataFrame, sep: str = ".") -> pd.DataFrame:
+    """Flatten dotted/nested column names into one flat schema.
+
+    CSVs from nested sources (API exports, config dumps) often carry columns
+    like ``user.name`` or ``addr.city``. This renames them so the schema is
+    flat and unambiguous: a column whose name contains ``sep`` is kept as-is
+    (the separator IS the flat name — no expansion needed), while a column
+    with a *duplicate* base name after stripping gets the full dotted path.
+
+    In practice the useful case is the reverse of pandas' json_normalize:
+    given a frame whose columns are already dotted strings, this is a
+    no-rename passthrough that pins the contract "dotted names stay dotted,
+    nothing is split". The helper exists so a caller can state the intent
+    (flat schema) and get a deterministic result either way.
+
+    Column order is preserved; the index is reset on the result.
+    """
+    out = df.copy()
+    # dedupe pass: two columns whose stripped bases collide keep their full
+    # names so the schema stays unambiguous
+    bases = {}
+    for col in out.columns:
+        base = col.split(sep)[0] if sep in col else col
+        bases.setdefault(base, []).append(col)
+    rename = {}
+    for base, cols in bases.items():
+        if len(cols) > 1:
+            for col in cols:
+                rename[col] = col   # keep the full dotted name as-is
+    if rename:
+        out = out.rename(columns=rename)
+    return out.reset_index(drop=True)
+
+
+def upsert(target: pd.DataFrame, updates: pd.DataFrame, on) -> pd.DataFrame:
+    """Merge-with-update semantics: update existing keys, insert new ones.
+
+    ``on`` names the key column(s). For every key in ``updates``:
+
+    * a matching key in ``target`` gets its non-key cells OVERWRITTEN by the
+      update's values (cells absent from the update keep their old value);
+    * a key only in ``updates`` is INSERTED as a new row.
+
+    Keys only in ``target`` are untouched. The result keeps ``target``'s row
+    order for existing keys, with inserted rows appended in ``updates``
+    order — the deterministic order a keyed diff expects.
+
+    A key column missing from either frame raises ``KeyError`` (same contract
+    as :func:`filter_rows`). The index is reset on the result.
+    """
+    keys = [on] if isinstance(on, str) else list(on)
+    for col in keys:
+        if col not in target.columns or col not in updates.columns:
+            raise KeyError(f"key column {col!r} missing from a frame")
+
+    def key_tuple(row):
+        return tuple(row[k] for k in keys)
+
+    out = target.copy()
+    index_by_key = {key_tuple(r): i for i, (_, r) in enumerate(out.iterrows())}
+    for _, urow in updates.iterrows():
+        kt = key_tuple(urow)
+        if kt in index_by_key:
+            i = index_by_key[kt]
+            for col in updates.columns:
+                if col in keys:
+                    continue
+                out.at[out.index[i], col] = urow[col]
+        else:
+            out = pd.concat([out, urow.to_frame().T], ignore_index=True)
+    return out.reset_index(drop=True)

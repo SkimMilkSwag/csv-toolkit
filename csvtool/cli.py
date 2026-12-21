@@ -4,7 +4,7 @@ import json
 import os
 import sys
 
-from .clean import load, drop_null_rows, coerce_numbers, dedupe, sample, filter_rows, merge_frames, sort_rows, concat_frames, rename_columns, fill_nulls, to_records, diff_frames, sample_rows, head_tail, transpose, melt
+from .clean import load, drop_null_rows, coerce_numbers, dedupe, sample, filter_rows, merge_frames, sort_rows, concat_frames, rename_columns, fill_nulls, to_records, diff_frames, sample_rows, head_tail, transpose, melt, flatten_columns, upsert
 from .stats import summary, profile, flag_sparse_columns, drop_const_columns, spread, outlier, categories, top, correlate, hist, render_hist, describe, pivot, group_summary, validate_schema, count_rows
 
 
@@ -242,6 +242,21 @@ def main(argv=None):
     ml.add_argument("--out", metavar="PATH", default=None,
                     help="write the melted table to PATH (CSV) instead of printing it")
 
+    fp = sub.add_parser("flatten", help="pin a flat schema (dotted names stay dotted)")
+    fp.add_argument("file")
+    fp.add_argument("--sep", default=".", metavar="SEP",
+                    help="the separator marking nested names (default: '.')")
+    fp.add_argument("--out", metavar="PATH", default=None,
+                    help="write the flattened table to PATH (CSV) instead of printing it")
+
+    up = sub.add_parser("upsert", help="update existing keys, insert new ones")
+    up.add_argument("target")
+    up.add_argument("updates")
+    up.add_argument("--on", required=True, nargs="+", metavar="COL",
+                    help="key column(s) identifying a row in both frames")
+    up.add_argument("--out", metavar="PATH", default=None,
+                    help="write the upserted table to PATH (CSV) instead of printing it")
+
     pv = sub.add_parser("pivot", help="wide-format summary: index x columns -> aggregated values")
     pv.add_argument("file")
     pv.add_argument("--index", required=True, metavar="COL",
@@ -363,6 +378,18 @@ def main(argv=None):
             sys.exit(3)
         try:
             out = filter_rows(df, args.column, args.op, args.value)
+        except KeyError as exc:
+            print(f"error: {exc.args[0]}", file=sys.stderr)
+            sys.exit(1)
+        _emit(out.to_csv(index=False), args.out)
+    elif args.cmd == "flatten":
+        df = load(args.file)
+        _emit(flatten_columns(df, sep=args.sep).to_csv(index=False), args.out)
+    elif args.cmd == "upsert":
+        target = load(args.target)
+        updates = load(args.updates)
+        try:
+            out = upsert(target, updates, args.on)
         except KeyError as exc:
             print(f"error: {exc.args[0]}", file=sys.stderr)
             sys.exit(1)

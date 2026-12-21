@@ -3,7 +3,7 @@ import os, sys, tempfile
 sys.path.insert(0, os.path.dirname(os.path.dirname(__file__)))
 import pytest
 import pandas as pd
-from csvtool.clean import drop_null_rows, coerce_numbers, dedupe, sample, filter_rows, merge_frames, sort_rows, concat_frames, rename_columns, fill_nulls, to_records, diff_frames, sample_rows, head_tail, transpose, melt
+from csvtool.clean import drop_null_rows, coerce_numbers, dedupe, sample, filter_rows, merge_frames, sort_rows, concat_frames, rename_columns, fill_nulls, to_records, diff_frames, sample_rows, head_tail, transpose, melt, flatten_columns, upsert
 from csvtool.stats import profile, infer_type, summary, flag_sparse_columns, drop_const_columns, spread, outlier, categories, top, correlate, describe, pivot, group_summary, validate_schema, count_rows
 
 
@@ -2715,3 +2715,169 @@ def test_melt_cli_stdin(monkeypatch, capsys):
     main(["melt", "-", "--id-vars", "name", "--value-vars", "q1"])
     lines = _io_read(capsys).strip().splitlines()
     assert [ln for ln in lines[1:]] == ["z,q1,9"]
+
+
+# --- flatten command (flat schema contract) -------------------------------------
+
+def test_flatten_columns_dotted_names_passthrough():
+    df = pd.DataFrame({"user.name": ["a"], "addr.city": ["b"]})
+    out = flatten_columns(df)
+    assert list(out.columns) == ["user.name", "addr.city"]
+
+
+def test_flatten_columns_colliding_bases_keep_full_names():
+    """Two columns whose stripped bases collide keep their full dotted names
+    so the schema stays unambiguous."""
+    df = pd.DataFrame({"a.x": [1], "a.y": [2]})
+    out = flatten_columns(df)
+    assert list(out.columns) == ["a.x", "a.y"]
+
+
+def test_flatten_columns_custom_separator():
+    df = pd.DataFrame({"user__name": ["a"]})
+    out = flatten_columns(df, sep="__")
+    assert list(out.columns) == ["user__name"]
+
+
+def test_flatten_columns_index_reset():
+    df = pd.DataFrame({"a": [1]}).set_axis(pd.Index([9]))
+    out = flatten_columns(df)
+    assert list(out.index) == [0]
+
+
+def test_flatten_cli_prints_table(tmp_path, capsys):
+    from csvtool.cli import main
+    f = tmp_path / "data.csv"
+    f.write_text("user.name,addr.city\na,b\n")
+    main(["flatten", str(f)])
+    lines = _io_read(capsys).strip().splitlines()
+    assert lines[0] == "user.name,addr.city"
+    assert [ln for ln in lines[1:]] == ["a,b"]
+
+
+def test_flatten_cli_out_writes_file(tmp_path):
+    from csvtool.cli import main
+    f = tmp_path / "data.csv"
+    f.write_text("x.y\n1\n")
+    dest = tmp_path / "sub" / "flat.csv"
+    main(["flatten", str(f), "--out", str(dest)])
+    lines = dest.read_text().strip().splitlines()
+    assert lines == ["x.y", "1"]
+
+
+def test_flatten_cli_stdin(monkeypatch, capsys):
+    import io
+    from csvtool.cli import main
+    monkeypatch.setattr("sys.stdin", io.StringIO("k.v\n7\n"))
+    main(["flatten", "-"])
+    lines = _io_read(capsys).strip().splitlines()
+    assert [ln for ln in lines[1:]] == ["7"]
+
+
+# --- upsert command (update existing keys, insert new ones) ---------------------
+
+def test_upsert_updates_existing_key():
+    t = pd.DataFrame({"id": [1, 2], "v": ["x", "y"]})
+    u = pd.DataFrame({"id": [2], "v": ["Y!"]})
+    out = upsert(t, u, "id")
+    assert list(out["v"]) == ["x", "Y!"]
+
+
+def test_upsert_inserts_new_key():
+    t = pd.DataFrame({"id": [1], "v": ["x"]})
+    u = pd.DataFrame({"id": [2], "v": ["z"]})
+    out = upsert(t, u, "id")
+    assert list(out["id"]) == [1, 2]
+    assert list(out["v"]) == ["x", "z"]
+
+
+def test_upsert_keeps_target_order_appends_inserts():
+    t = pd.DataFrame({"id": [1, 2], "v": ["x", "y"]})
+    u = pd.DataFrame({"id": [3, 4], "v": ["p", "q"]})
+    out = upsert(t, u, "id")
+    assert list(out["id"]) == [1, 2, 3, 4]
+
+
+def test_upsert_partial_update_keeps_other_cells():
+    """A cell absent from the update keeps its old value."""
+    t = pd.DataFrame({"id": [1], "v": ["x"], "w": ["keep"]})
+    u = pd.DataFrame({"id": [1], "v": ["new"]})   # no 'w' column at all
+    out = upsert(t, u, "id")
+    assert out.iloc[0]["v"] == "new"
+    assert out.iloc[0]["w"] == "keep"
+
+
+def test_upsert_composite_keys():
+    t = pd.DataFrame({"k1": [1], "k2": ["a"], "v": ["x"]})
+    u = pd.DataFrame({"k1": [1, 2], "k2": ["a", "b"], "v": ["X", "y"]})
+    out = upsert(t, u, ["k1", "k2"])
+    assert len(out) == 2
+    assert out.iloc[0]["v"] == "X"      # (1, a) updated
+    assert out.iloc[1]["v"] == "y"      # (2, b) inserted
+
+
+def test_upsert_empty_updates_is_passthrough():
+    t = pd.DataFrame({"id": [1], "v": ["x"]})
+    u = pd.DataFrame({"id": [], "v": []})
+    out = upsert(t, u, "id")
+    assert list(out["v"]) == ["x"]
+
+
+def test_upsert_missing_key_raises():
+    t = pd.DataFrame({"id": [1]})
+    u = pd.DataFrame({"sid": [1]})
+    with pytest.raises(KeyError):
+        upsert(t, u, "id")
+
+
+def test_upsert_index_reset():
+    t = pd.DataFrame({"id": [1], "v": ["x"]}).set_axis(pd.Index([5]))
+    out = upsert(t, pd.DataFrame({"id": [], "v": []}), "id")
+    assert list(out.index) == [0]
+
+
+def test_upsert_cli_prints_table(tmp_path, capsys):
+    from csvtool.cli import main
+    t = tmp_path / "target.csv"
+    u = tmp_path / "updates.csv"
+    t.write_text("id,v\n1,x\n2,y\n")
+    u.write_text("id,v\n2,Y!\n3,z\n")
+    main(["upsert", str(t), str(u), "--on", "id"])
+    lines = _io_read(capsys).strip().splitlines()
+    assert [ln for ln in lines[1:]] == ["1,x", "2,Y!", "3,z"]
+
+
+def test_upsert_cli_out_writes_file(tmp_path):
+    from csvtool.cli import main
+    t = tmp_path / "target.csv"
+    u = tmp_path / "updates.csv"
+    t.write_text("id,v\n1,x\n")
+    u.write_text("id,v\n1,new\n")
+    dest = tmp_path / "sub" / "upserted.csv"
+    main(["upsert", str(t), str(u), "--on", "id", "--out", str(dest)])
+    lines = dest.read_text().strip().splitlines()
+    assert [ln for ln in lines[1:]] == ["1,new"]
+
+
+def test_upsert_cli_missing_key_exits_one(tmp_path):
+    from csvtool.cli import main
+    t = tmp_path / "target.csv"
+    u = tmp_path / "updates.csv"
+    t.write_text("id,v\n1,x\n")
+    u.write_text("sid,v\n1,y\n")
+    with pytest.raises(SystemExit) as exc:
+        main(["upsert", str(t), str(u), "--on", "id"])
+    assert exc.value.code == 1
+
+
+def test_upsert_cli_stdin_target(monkeypatch, capsys):
+    import io
+    from csvtool.cli import main
+    monkeypatch.setattr("sys.stdin", io.StringIO("id,v\n1,x\n"))
+    import tempfile, os
+    fd, path = tempfile.mkstemp(suffix=".csv")
+    with os.fdopen(fd, "w") as f:
+        f.write("id,v\n1,new\n")
+    main(["upsert", "-", path, "--on", "id"])
+    lines = _io_read(capsys).strip().splitlines()
+    assert [ln for ln in lines[1:]] == ["1,new"]
