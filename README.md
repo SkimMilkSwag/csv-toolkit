@@ -129,6 +129,17 @@ csvtool rename data.csv --rename old_id=id old_name=name
 csvtool fill-nulls data.csv
 csvtool fill-nulls data.csv --strategy mode
 csvtool fill-nulls data.csv --strategy value --value 0 --columns qty price
+
+# Check a frame against a schema spec: --spec is JSON mapping column -> rules
+# ({"type": "int"|"float"|"bool"|"string"|"date", "min": N, "max": N,
+# "allowed": [...], "nullable": false}). Prints the violation report as JSON —
+# one {column, row, value, reason} per bad cell; an empty list means clean.
+csvtool validate data.csv --spec '{"id": {"type": "int"}, "price": {"min": 0}}'
+
+# Whole table as JSON records (one dict per row; nulls become null, numpy
+# scalars unwrap to Python types) — the export shape for APIs and notebooks.
+csvtool export-json data.csv
+csvtool export-json data.csv --out reports/records.json
 ```
 
 ## Usage (library)
