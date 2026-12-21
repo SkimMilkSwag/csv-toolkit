@@ -865,3 +865,83 @@ def cumprod(df: pd.DataFrame, by, value: str) -> pd.DataFrame:
     out["_cp"] = pd.concat(result).sort_index() if len(keys) else vals.cumprod()
     out[value + "_cumprod"] = out["_cp"].where(out[value].notna())
     return out.drop(columns=["_cp"]).reset_index(drop=True)
+
+
+def group_filter(df: pd.DataFrame, by, value: str, agg: str, threshold: float,
+                 keep: bool = True) -> pd.DataFrame:
+    """Keep or drop whole groups whose aggregate crosses a threshold.
+
+    ``by`` names one or more group columns; ``value`` the numeric column
+    aggregated per group with ``agg`` (mean/sum/count/min/max/first/last —
+    same names as :func:`group_summary`). Groups whose aggregate satisfies
+    ``agg(value) >= threshold`` are KEPT when ``keep=True`` (dropped when
+    ``keep=False``); the comparison is ``>=`` so a threshold equal to the
+    aggregate keeps the group.
+
+    The result is the original table with non-matching groups' rows removed —
+    row order within kept groups is preserved. Unknown columns raise
+    ``KeyError``; an unknown ``agg`` raises ``ValueError``. The index is reset
+    on the result.
+
+    Example::
+
+        group_filter(df, "region", "sales", "sum", 1000)   # regions selling >= 1000
+    """
+    keys = [by] if isinstance(by, str) else list(by)
+    for col in keys + [value]:
+        if col not in df.columns:
+            raise KeyError(f"column {col!r} missing")
+    valid = {"mean", "sum", "count", "min", "max", "first", "last"}
+    if agg not in valid:
+        raise ValueError(f"unknown agg {agg!r} (expected one of {', '.join(sorted(valid))})")
+    out = df.copy().reset_index(drop=True)
+    grp = out[keys].astype(str).agg("|".join, axis=1) if len(keys) > 1 else out[keys[0]].astype(str)
+    keep_mask = pd.Series(True, index=out.index)
+    for g in grp.unique():                        # first-appearance order
+        mask = grp == g
+        sub = out[mask]
+        col = pd.to_numeric(sub[value], errors="coerce")
+        if agg == "count":
+            stat = float(col.count())
+        elif agg == "first":
+            stat = float(col.iloc[0]) if len(col) else float("nan")
+        elif agg == "last":
+            stat = float(col.iloc[-1]) if len(col) else float("nan")
+        else:
+            stat = float(getattr(col, agg)())
+        ok = (stat >= threshold) if keep else (stat < threshold)
+        if not ok:
+            keep_mask &= ~mask
+    return out[keep_mask].reset_index(drop=True)
+
+
+def quantiles(df: pd.DataFrame, qs=(0.25, 0.5, 0.75)) -> dict:
+    """Per-numeric-column percentiles as a JSON-ready dict.
+
+    Returns ``{"columns": {col: {"q25": v, "q50": v, "q75": v, ...}}}`` for
+    every numeric column — one entry per requested quantile, keyed ``qNN``
+    (e.g. ``q25``, ``q50``, ``q90``). Nulls are skipped (pandas quantile
+    semantics); a column with no non-null values gets ``None`` for every
+    quantile rather than crashing. Non-numeric columns are omitted entirely —
+    this is the numeric twin of :func:`profile`.
+
+    ``qs`` may be any iterable of floats in [0, 1]; out-of-range values raise
+    ``ValueError``. Column order follows the frame's schema (stable).
+    """
+    for q in qs:
+        if not (0.0 <= q <= 1.0):
+            raise ValueError(f"quantile {q} out of range [0, 1]")
+    result = {}
+    for col in df.columns:
+        series = pd.to_numeric(df[col], errors="coerce")
+        if not pd.api.types.is_numeric_dtype(df[col]) and series.notna().sum() == 0:
+            continue                              # non-numeric column: omit
+        entry = {}
+        for q in qs:
+            key = f"q{int(round(q * 100)):02d}"
+            if series.notna().sum() == 0:
+                entry[key] = None
+            else:
+                entry[key] = _jsonable(float(series.quantile(q)))
+        result[col] = entry
+    return {"columns": result}

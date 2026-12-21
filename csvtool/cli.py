@@ -5,7 +5,7 @@ import os
 import sys
 
 from .clean import load, drop_null_rows, coerce_numbers, dedupe, sample, filter_rows, merge_frames, sort_rows, concat_frames, rename_columns, fill_nulls, to_records, diff_frames, sample_rows, head_tail, transpose, melt, flatten_columns, upsert
-from .stats import summary, profile, flag_sparse_columns, drop_const_columns, spread, outlier, categories, top, correlate, hist, render_hist, describe, pivot, group_summary, validate_schema, count_rows, pivot_json, running_total, group_apply, lag_lead, group_rank, cumprod
+from .stats import summary, profile, flag_sparse_columns, drop_const_columns, spread, outlier, categories, top, correlate, hist, render_hist, describe, pivot, group_summary, validate_schema, count_rows, pivot_json, running_total, group_apply, lag_lead, group_rank, cumprod, group_filter, quantiles
 
 _GROUP_APPLY_FNS = {
     "range": lambda vs: max(vs) - min(vs),
@@ -332,6 +332,29 @@ def main(argv=None):
     cp.add_argument("--out", metavar="PATH", default=None,
                     help="write the table with the added <value>_cumprod column to PATH (CSV) instead of printing it")
 
+    gf = sub.add_parser("group-filter", help="keep/drop whole groups by an aggregate")
+    gf.add_argument("file")
+    gf.add_argument("--by", required=True, nargs="+", metavar="COL",
+                    help="group column(s) (composite allowed)")
+    gf.add_argument("--value", required=True, metavar="COL",
+                    help="the numeric column aggregated per group")
+    gf.add_argument("--agg", required=True,
+                    choices=["mean", "sum", "count", "min", "max", "first", "last"],
+                    help="which aggregate decides a group's fate")
+    gf.add_argument("--threshold", required=True, type=float, metavar="N",
+                    help="the threshold the aggregate is compared against (keep: agg >= N)")
+    gf.add_argument("--drop", action="store_true",
+                    help="invert: drop groups whose aggregate >= threshold instead of keeping them")
+    gf.add_argument("--out", metavar="PATH", default=None,
+                    help="write the filtered table to PATH (CSV) instead of printing it")
+
+    qt = sub.add_parser("quantiles", help="per-numeric-column percentiles as JSON")
+    qt.add_argument("file")
+    qt.add_argument("--qs", nargs="+", type=float, default=[0.25, 0.5, 0.75], metavar="Q",
+                    help="quantiles to report, each in [0, 1] (default: 0.25 0.5 0.75)")
+    qt.add_argument("--out", metavar="PATH", default=None,
+                    help="write the JSON to PATH (.json pretty-prints; other extensions pass through) instead of printing it")
+
     pv = sub.add_parser("pivot", help="wide-format summary: index x columns -> aggregated values")
     pv.add_argument("file")
     pv.add_argument("--index", required=True, metavar="COL",
@@ -460,6 +483,23 @@ def main(argv=None):
     elif args.cmd == "flatten":
         df = load(args.file)
         _emit(flatten_columns(df, sep=args.sep).to_csv(index=False), args.out)
+    elif args.cmd == "group-filter":
+        df = load(args.file)
+        try:
+            out = group_filter(df, args.by, args.value, args.agg, args.threshold,
+                               keep=not args.drop)
+        except KeyError as exc:
+            print(f"error: {exc.args[0]}", file=sys.stderr)
+            sys.exit(1)
+        _emit(out.to_csv(index=False), args.out)
+    elif args.cmd == "quantiles":
+        df = load(args.file)
+        try:
+            payload = quantiles(df, qs=args.qs)
+        except ValueError as exc:
+            print(f"error: {exc}", file=sys.stderr)
+            sys.exit(2)
+        _emit(_json_payload(payload), args.out)
     elif args.cmd == "group-rank":
         df = load(args.file)
         try:

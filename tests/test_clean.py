@@ -4,7 +4,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(__file__)))
 import pytest
 import pandas as pd
 from csvtool.clean import drop_null_rows, coerce_numbers, dedupe, sample, filter_rows, merge_frames, sort_rows, concat_frames, rename_columns, fill_nulls, to_records, diff_frames, sample_rows, head_tail, transpose, melt, flatten_columns, upsert
-from csvtool.stats import profile, infer_type, summary, flag_sparse_columns, drop_const_columns, spread, outlier, categories, top, correlate, describe, pivot, group_summary, validate_schema, count_rows, pivot_json, running_total, group_apply, lag_lead, group_rank, cumprod
+from csvtool.stats import profile, infer_type, summary, flag_sparse_columns, drop_const_columns, spread, outlier, categories, top, correlate, describe, pivot, group_summary, validate_schema, count_rows, pivot_json, running_total, group_apply, lag_lead, group_rank, cumprod, group_filter, quantiles
 
 
 def test_drop_null_rows():
@@ -3295,3 +3295,167 @@ def test_cumprod_cli_unknown_column_exits_one(tmp_path):
     with pytest.raises(SystemExit) as exc:
         main(["cumprod", str(f), "--by", "nope", "--value", "v"])
     assert exc.value.code == 1
+
+
+# --- group-filter command (keep/drop whole groups by an aggregate) ---------------
+
+def test_group_filter_keeps_matching_groups():
+    df = pd.DataFrame({"g": ["a", "a", "b"], "v": [500, 600, 100]})
+    out = group_filter(df, "g", "v", "sum", 1000)
+    assert list(out["g"]) == ["a", "a"]           # b's sum (100) < 1000 -> dropped
+
+
+def test_group_filter_threshold_is_inclusive():
+    df = pd.DataFrame({"g": ["a"], "v": [1000]})
+    out = group_filter(df, "g", "v", "sum", 1000)
+    assert len(out) == 1                          # agg >= threshold keeps
+
+
+def test_group_filter_drop_inverts():
+    df = pd.DataFrame({"g": ["a", "a", "b"], "v": [500, 600, 100]})
+    out = group_filter(df, "g", "v", "sum", 1000, keep=False)
+    assert list(out["g"]) == ["b"]
+
+
+def test_group_filter_count_agg():
+    df = pd.DataFrame({"g": ["a", "a", "b"], "v": [1, 2, 3]})
+    out = group_filter(df, "g", "v", "count", 2)
+    assert list(out["g"]) == ["a", "a"]           # a has count 2 >= 2; b has 1
+
+
+def test_group_filter_composite_groups():
+    df = pd.DataFrame({"k1": ["a", "a", "b"], "k2": ["x", "y", "x"], "v": [600, 600, 100]})
+    out = group_filter(df, ["k1", "k2"], "v", "sum", 1000)
+    # (a,x)=600 < 1000 dropped; (a,y)=600 < 1000 dropped; (b,x)=100 dropped
+    assert len(out) == 0
+
+
+def test_group_filter_composite_groups_keeps():
+    df = pd.DataFrame({"k1": ["a", "a", "b"], "k2": ["x", "y", "x"], "v": [600, 600, 1200]})
+    out = group_filter(df, ["k1", "k2"], "v", "sum", 1000)
+    assert list(out["k1"]) == ["b"]               # only (b,x) reaches 1200 >= 1000
+
+
+def test_group_filter_unknown_agg_raises():
+    df = pd.DataFrame({"g": ["a"], "v": [1]})
+    with pytest.raises(ValueError):
+        group_filter(df, "g", "v", "median", 0)
+
+
+def test_group_filter_unknown_column_raises():
+    df = pd.DataFrame({"g": ["a"], "v": [1]})
+    with pytest.raises(KeyError):
+        group_filter(df, "nope", "v", "sum", 0)
+
+
+def test_group_filter_index_reset():
+    df = pd.DataFrame({"g": ["a"], "v": [5]}).set_axis(pd.Index([5]))
+    out = group_filter(df, "g", "v", "sum", 1)
+    assert list(out.index) == [0]
+
+
+def test_group_filter_cli_prints_table(tmp_path, capsys):
+    from csvtool.cli import main
+    f = tmp_path / "data.csv"
+    f.write_text("g,v\na,500\na,600\nb,100\n")
+    main(["group-filter", str(f), "--by", "g", "--value", "v", "--agg", "sum",
+          "--threshold", "1000"])
+    lines = _io_read(capsys).strip().splitlines()
+    assert [ln for ln in lines[1:]] == ["a,500", "a,600"]
+
+
+def test_group_filter_cli_drop_flag(tmp_path):
+    from csvtool.cli import main
+    f = tmp_path / "data.csv"
+    f.write_text("g,v\na,500\nb,900\n")
+    dest = tmp_path / "sub" / "kept.csv"
+    main(["group-filter", str(f), "--by", "g", "--value", "v", "--agg", "sum",
+          "--threshold", "1000", "--drop", "--out", str(dest)])
+    lines = dest.read_text().strip().splitlines()
+    # --drop keeps groups whose aggregate < threshold: a (500) kept, b (900) kept
+    assert [ln for ln in lines[1:]] == ["a,500", "b,900"]
+
+
+def test_group_filter_cli_unknown_column_exits_one(tmp_path):
+    from csvtool.cli import main
+    f = tmp_path / "data.csv"
+    f.write_text("g,v\na,1\n")
+    with pytest.raises(SystemExit) as exc:
+        main(["group-filter", str(f), "--by", "nope", "--value", "v", "--agg", "sum",
+              "--threshold", "0"])
+    assert exc.value.code == 1
+
+
+# --- quantiles command (per-column percentiles as JSON) --------------------------
+
+def test_quantiles_default_set():
+    df = pd.DataFrame({"x": [1, 2, 3, 4]})
+    out = quantiles(df)
+    assert out["columns"]["x"] == {"q25": 1.75, "q50": 2.5, "q75": 3.25}
+
+
+def test_quantiles_custom_qs():
+    df = pd.DataFrame({"x": [1, 2, 3, 4]})
+    out = quantiles(df, qs=[0.9])
+    assert set(out["columns"]["x"]) == {"q90"}
+
+
+def test_quantiles_non_numeric_column_omitted():
+    df = pd.DataFrame({"x": [1, 2], "y": ["a", "b"]})
+    out = quantiles(df)
+    assert "y" not in out["columns"]
+
+
+def test_quantiles_all_null_column_is_none():
+    df = pd.DataFrame({"x": [float("nan"), float("nan")]})
+    out = quantiles(df)
+    assert out["columns"]["x"]["q50"] is None
+
+
+def test_quantiles_out_of_range_raises():
+    df = pd.DataFrame({"x": [1, 2]})
+    with pytest.raises(ValueError):
+        quantiles(df, qs=[1.5])
+
+
+def test_quantiles_column_order_stable():
+    df = pd.DataFrame({"b": [1, 2], "a": [3, 4]})
+    out = quantiles(df)
+    assert list(out["columns"]) == ["b", "a"]     # schema order, not sorted
+
+
+def test_quantiles_cli_prints_table(tmp_path, capsys):
+    from csvtool.cli import main
+    f = tmp_path / "data.csv"
+    f.write_text("x\n1\n2\n3\n4\n")
+    main(["quantiles", str(f)])
+    payload = json.loads(_io_read(capsys))
+    assert payload["columns"]["x"]["q50"] == 2.5
+
+
+def test_quantiles_cli_custom_qs(tmp_path, capsys):
+    from csvtool.cli import main
+    f = tmp_path / "data.csv"
+    f.write_text("x\n1\n2\n3\n4\n")
+    main(["quantiles", str(f), "--qs", "0.5"])
+    payload = json.loads(_io_read(capsys))
+    assert set(payload["columns"]["x"]) == {"q50"}
+
+
+def test_quantiles_cli_out_of_range_exits_two(tmp_path):
+    from csvtool.cli import main
+    f = tmp_path / "data.csv"
+    f.write_text("x\n1\n2\n")
+    with pytest.raises(SystemExit) as exc:
+        main(["quantiles", str(f), "--qs", "2"])
+    assert exc.value.code == 2
+
+
+def test_quantiles_cli_out_writes_file(tmp_path):
+    from csvtool.cli import main
+    f = tmp_path / "data.csv"
+    f.write_text("x\n1\n2\n3\n4\n")
+    dest = tmp_path / "sub" / "q.json"
+    main(["quantiles", str(f), "--out", str(dest)])
+    payload = json.loads(dest.read_text())
+    assert payload["columns"]["x"]["q75"] == 3.25
