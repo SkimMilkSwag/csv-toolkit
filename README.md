@@ -83,17 +83,26 @@ csvtool dedupe data.csv --out clean.csv   # file the result; --count still print
 csvtool filter data.csv --column price --op '>' 10
 csvtool filter data.csv --column status active        # --op defaults to ==
 csvtool filter data.csv --column qty --op '<' 5 --out small.csv
+
+# Combine two CSVs on a key column (SQL-style join). --on names the shared key
+# column(s) (repeat for composite keys); --how picks inner (default: matched
+# keys only), left, right, or outer; overlapping non-key columns get _x/_y
+# suffixes (override with --suffixes S1 S2).
+csvtool merge left.csv right.csv --on id
+csvtool merge left.csv right.csv --on id --how left --out merged.csv
+csvtool merge a.csv b.csv --on region date    # composite key
 ```
 
 ## Usage (library)
 
 ```python
-from csvtool.clean import load, drop_null_rows, coerce_numbers, filter_rows
+from csvtool.clean import load, drop_null_rows, coerce_numbers, filter_rows, merge_frames
 from csvtool.stats import summary, top_categories, profile
 
 df = load("data.csv")
 df = coerce_numbers(drop_null_rows(df))
 big = filter_rows(df, "price", ">", 10)   # row predicate by column comparison
+joined = merge_frames(df, other, "id")    # SQL-style join on a key column
 print(summary(big))
 print(top_categories(df, "category"))
 ```
