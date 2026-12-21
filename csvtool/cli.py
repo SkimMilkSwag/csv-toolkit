@@ -4,7 +4,7 @@ import json
 import os
 import sys
 
-from .clean import load, drop_null_rows, coerce_numbers, dedupe, sample, filter_rows, merge_frames, sort_rows
+from .clean import load, drop_null_rows, coerce_numbers, dedupe, sample, filter_rows, merge_frames, sort_rows, concat_frames
 from .stats import summary, profile, flag_sparse_columns, drop_const_columns, spread, outlier, categories, top, correlate, hist, render_hist, describe
 
 
@@ -165,6 +165,14 @@ def main(argv=None):
     mj.add_argument("--out", metavar="PATH", default=None,
                     help="write the merged table to PATH (CSV) instead of printing it")
 
+    ac = sub.add_parser("concat", help="stack CSVs row-wise (UNION ALL shape)")
+    ac.add_argument("files", nargs="+", metavar="FILE",
+                    help="two or more CSV paths to stack (columns matched by name)")
+    ac.add_argument("--ignore-missing", action="store_true",
+                    help="drop columns missing from any input instead of filling NaN")
+    ac.add_argument("--out", metavar="PATH", default=None,
+                    help="write the stacked table to PATH (CSV) instead of printing it")
+
     ds = sub.add_parser("describe", help="per-numeric-column count/mean/std/min/quartiles/max as JSON")
     ds.add_argument("file")
     ds.add_argument("--columns", nargs="+", metavar="COL",
@@ -255,6 +263,10 @@ def main(argv=None):
         except KeyError as exc:
             print(f"error: {exc.args[0]}", file=sys.stderr)
             sys.exit(1)
+        _emit(out.to_csv(index=False), args.out)
+    elif args.cmd == "concat":
+        frames = [load(f) for f in args.files]
+        out = concat_frames(frames, ignore_missing=args.ignore_missing)
         _emit(out.to_csv(index=False), args.out)
     elif args.cmd == "merge":
         left = load(args.left)

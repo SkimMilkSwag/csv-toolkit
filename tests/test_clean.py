@@ -3,7 +3,7 @@ import os, sys, tempfile
 sys.path.insert(0, os.path.dirname(os.path.dirname(__file__)))
 import pytest
 import pandas as pd
-from csvtool.clean import drop_null_rows, coerce_numbers, dedupe, sample, filter_rows, merge_frames, sort_rows
+from csvtool.clean import drop_null_rows, coerce_numbers, dedupe, sample, filter_rows, merge_frames, sort_rows, concat_frames
 from csvtool.stats import profile, infer_type, summary, flag_sparse_columns, drop_const_columns, spread, outlier, categories, top, correlate, describe
 
 
@@ -1620,3 +1620,94 @@ def test_sort_cli_stdin_input(monkeypatch, capsys):
     main(["sort", "-", "--by", "v"])
     lines = _io_read(capsys).strip().splitlines()
     assert [ln for ln in lines[1:]] == ["1", "2", "3"]
+
+
+# --- concat command (stack CSVs row-wise) -------------------------------------
+
+def test_concat_frames_stacks_by_column_name():
+    a = pd.DataFrame({"id": [1], "v": ["x"]})
+    b = pd.DataFrame({"id": [2], "v": ["y"], "extra": [9]})
+    out = concat_frames([a, b])
+    # columns matched by name: 'extra' is NaN on a's row, kept in the schema
+    assert list(out["id"]) == [1, 2]
+    assert list(out["v"]) == ["x", "y"]
+    assert pd.isna(out.iloc[0]["extra"]) and out.iloc[1]["extra"] == 9
+
+
+def test_concat_frames_ignore_missing_drops_rare_columns():
+    a = pd.DataFrame({"id": [1], "v": ["x"]})
+    b = pd.DataFrame({"id": [2], "v": ["y"], "extra": [9]})
+    out = concat_frames([a, b], ignore_missing=True)
+    # 'extra' is missing from a -> dropped instead of kept as all-NaN
+    assert list(out.columns) == ["id", "v"]
+    assert len(out) == 2
+
+
+def test_concat_frames_empty_list_raises():
+    with pytest.raises(ValueError):
+        concat_frames([])
+
+
+def test_concat_frames_single_frame_is_passthrough():
+    one = pd.DataFrame({"id": [5, 6]})
+    out = concat_frames([one])
+    assert list(out["id"]) == [5, 6]
+    assert list(out.index) == [0, 1]  # index reset
+
+
+def test_concat_frames_index_reset():
+    a = pd.DataFrame({"id": [1]}).set_axis(pd.Index([10]))   # weird index on purpose
+    b = pd.DataFrame({"id": [2]}).set_axis(pd.Index([20]))
+    out = concat_frames([a, b])
+    assert list(out.index) == [0, 1]
+
+
+def test_concat_cli_prints_table(tmp_path, capsys):
+    from csvtool.cli import main
+    a = tmp_path / "a.csv"
+    b = tmp_path / "b.csv"
+    a.write_text("id,v\n1,x\n")
+    b.write_text("id,v\n2,y\n")
+    main(["concat", str(a), str(b)])
+    lines = _io_read(capsys).strip().splitlines()
+    assert lines[0] == "id,v"
+    assert [ln for ln in lines[1:]] == ["1,x", "2,y"]
+
+
+def test_concat_cli_ignore_missing_flag(tmp_path, capsys):
+    from csvtool.cli import main
+    a = tmp_path / "a.csv"
+    b = tmp_path / "b.csv"
+    a.write_text("id,v\n1,x\n")
+    b.write_text("id,v,extra\n2,y,9\n")
+    main(["concat", str(a), str(b), "--ignore-missing"])
+    lines = _io_read(capsys).strip().splitlines()
+    # 'extra' dropped; column order follows the intersection walk, which is
+    # not guaranteed to match the first file's order — check as a set
+    assert set(lines[0].split(",")) == {"id", "v"}
+    rows = sorted(ln for ln in lines[1:])
+    assert rows == ["1,x", "2,y"]
+
+
+def test_concat_cli_out_writes_file(tmp_path):
+    from csvtool.cli import main
+    a = tmp_path / "a.csv"
+    b = tmp_path / "b.csv"
+    a.write_text("id,v\n1,x\n")
+    b.write_text("id,v\n2,y\n")
+    dest = tmp_path / "sub" / "stacked.csv"
+    main(["concat", str(a), str(b), "--out", str(dest)])
+    lines = dest.read_text().strip().splitlines()
+    assert [ln for ln in lines[1:]] == ["1,x", "2,y"]
+
+
+def test_concat_cli_three_files(tmp_path, capsys):
+    from csvtool.cli import main
+    paths = []
+    for i, v in enumerate(["a", "b", "c"], start=1):
+        f = tmp_path / f"{i}.csv"
+        f.write_text(f"id,v\n{i},{v}\n")
+        paths.append(str(f))
+    main(["concat"] + paths)
+    lines = _io_read(capsys).strip().splitlines()
+    assert [ln for ln in lines[1:]] == ["1,a", "2,b", "3,c"]

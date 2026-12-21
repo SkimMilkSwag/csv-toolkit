@@ -179,3 +179,35 @@ def sort_rows(df: pd.DataFrame, by, ascending=True) -> pd.DataFrame:
     out = df.sort_values(keys, ascending=orders, na_position="last",
                          kind="mergesort")  # mergesort = stable, ties keep input order
     return out.reset_index(drop=True)
+
+
+def concat_frames(frames, ignore_missing: bool = False) -> pd.DataFrame:
+    """Stack several frames row-wise (the SQL UNION ALL shape).
+
+    ``frames`` is a list of DataFrames — typically two CSVs loaded with
+    :func:`load`. Columns are matched by NAME: a column present in one frame
+    but not another fills with NaN on the rows from the other side, so
+    stacking never silently drops data. With ``ignore_missing=True`` a column
+    missing from *every* input is dropped instead of kept as an all-NaN
+    column (the strict default keeps it — an explicit schema beats a silent
+    shrink).
+
+    An empty list raises ``ValueError`` (there is nothing to stack); a single
+    frame is returned as-is with its index reset. The result's index is reset
+    so callers can treat it as a fresh table, matching :func:`dedupe`.
+    """
+    if not frames:
+        raise ValueError("concat_frames needs at least one frame")
+    if len(frames) == 1:
+        return frames[0].reset_index(drop=True)
+    if ignore_missing:
+        # keep only columns present in every frame (intersection of schemas),
+        # in the FIRST frame's column order — the schema callers see should
+        # match their primary input, not a set-iteration accident.
+        common = set(frames[0].columns)
+        for f in frames[1:]:
+            common &= set(f.columns)
+        ordered = [c for c in frames[0].columns if c in common]
+        frames = [f[ordered] for f in frames]
+    out = pd.concat(frames, ignore_index=True, sort=False)
+    return out.reset_index(drop=True)
