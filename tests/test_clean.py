@@ -3,7 +3,7 @@ import os, sys, tempfile
 sys.path.insert(0, os.path.dirname(os.path.dirname(__file__)))
 import pytest
 import pandas as pd
-from csvtool.clean import drop_null_rows, coerce_numbers, dedupe, sample, filter_rows, merge_frames, sort_rows, concat_frames, rename_columns
+from csvtool.clean import drop_null_rows, coerce_numbers, dedupe, sample, filter_rows, merge_frames, sort_rows, concat_frames, rename_columns, fill_nulls
 from csvtool.stats import profile, infer_type, summary, flag_sparse_columns, drop_const_columns, spread, outlier, categories, top, correlate, describe, pivot, group_summary
 
 
@@ -2000,3 +2000,108 @@ def test_rename_cli_stdin(monkeypatch, capsys):
     main(["rename", "-", "--rename", "a=z"])
     lines = _io_read(capsys).strip().splitlines()
     assert lines[0] == "z,b"
+
+
+# --- fill-nulls command (imputation strategies) --------------------------------
+
+def test_fill_nulls_mean_fills_numeric_only():
+    df = pd.DataFrame({"v": [1.0, None, 3.0], "s": ["a", None, "c"]})
+    out = fill_nulls(df, "mean")
+    assert out.iloc[1]["v"] == 2.0          # mean of 1 and 3
+    assert pd.isna(out.iloc[1]["s"])        # string column untouched (no mean)
+
+
+def test_fill_nulls_median():
+    df = pd.DataFrame({"v": [1.0, None, 3.0, 100.0]})
+    out = fill_nulls(df, "median")
+    assert out.iloc[1]["v"] == 3.0          # median of [1, 3, 100]
+
+
+def test_fill_nulls_mode():
+    df = pd.DataFrame({"s": ["a", None, "a"]})
+    out = fill_nulls(df, "mode")
+    assert out.iloc[1]["s"] == "a"          # most frequent value
+
+
+def test_fill_nulls_value_literal():
+    df = pd.DataFrame({"v": [1.0, None]})
+    out = fill_nulls(df, "value", value=0.0)
+    assert out.iloc[1]["v"] == 0.0
+
+
+def test_fill_nulls_value_requires_literal():
+    df = pd.DataFrame({"v": [1.0, None]})
+    with pytest.raises(ValueError):
+        fill_nulls(df, "value")             # no value= given
+
+
+def test_fill_nulls_unknown_strategy_raises():
+    df = pd.DataFrame({"v": [1.0, None]})
+    with pytest.raises(ValueError):
+        fill_nulls(df, "bogus")
+
+
+def test_fill_nulls_columns_restriction():
+    df = pd.DataFrame({"a": [1.0, None], "b": [2.0, None]})
+    out = fill_nulls(df, "mean", columns=["a"])
+    assert out.iloc[1]["a"] == 1.0
+    assert pd.isna(out.iloc[1]["b"])        # b untouched (not in columns)
+
+
+def test_fill_nulls_no_nulls_is_passthrough():
+    df = pd.DataFrame({"v": [1.0, 2.0]})
+    out = fill_nulls(df, "mean")
+    assert list(out["v"]) == [1.0, 2.0]
+
+
+def test_fill_nulls_index_reset():
+    df = pd.DataFrame({"v": [1.0, None]}).set_axis(pd.Index([5, 6]))
+    out = fill_nulls(df, "mean")
+    assert list(out.index) == [0, 1]
+
+
+def test_fill_nulls_cli_prints_table(tmp_path, capsys):
+    from csvtool.cli import main
+    f = tmp_path / "data.csv"
+    # pandas skips blank lines by default, so use an explicit NaN token
+    f.write_text("v\n1\nnan\n3\n")
+    main(["fill-nulls", str(f)])
+    lines = _io_read(capsys).strip().splitlines()
+    assert [ln for ln in lines[1:]] == ["1.0", "2.0", "3.0"]
+
+
+def test_fill_nulls_cli_strategy_flag(tmp_path, capsys):
+    from csvtool.cli import main
+    f = tmp_path / "data.csv"
+    f.write_text("s\na\nnan\na\n")
+    main(["fill-nulls", str(f), "--strategy", "mode"])
+    lines = _io_read(capsys).strip().splitlines()
+    assert [ln for ln in lines[1:]] == ["a", "a", "a"]
+
+
+def test_fill_nulls_cli_value_needs_literal_exits_three(tmp_path):
+    from csvtool.cli import main
+    f = tmp_path / "data.csv"
+    f.write_text("v\n1\nnan\n")
+    with pytest.raises(SystemExit) as exc:
+        main(["fill-nulls", str(f), "--strategy", "value"])
+    assert exc.value.code == 3
+
+
+def test_fill_nulls_cli_out_writes_file(tmp_path):
+    from csvtool.cli import main
+    f = tmp_path / "data.csv"
+    f.write_text("v\n1\nnan\n3\n")
+    dest = tmp_path / "sub" / "filled.csv"
+    main(["fill-nulls", str(f), "--out", str(dest)])
+    lines = dest.read_text().strip().splitlines()
+    assert [ln for ln in lines[1:]] == ["1.0", "2.0", "3.0"]
+
+
+def test_fill_nulls_cli_stdin(monkeypatch, capsys):
+    import io
+    from csvtool.cli import main
+    monkeypatch.setattr("sys.stdin", io.StringIO("v\n5\nnan\n7\n"))
+    main(["fill-nulls", "-"])
+    lines = _io_read(capsys).strip().splitlines()
+    assert [ln for ln in lines[1:]] == ["5.0", "6.0", "7.0"]

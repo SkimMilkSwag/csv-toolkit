@@ -4,7 +4,7 @@ import json
 import os
 import sys
 
-from .clean import load, drop_null_rows, coerce_numbers, dedupe, sample, filter_rows, merge_frames, sort_rows, concat_frames, rename_columns
+from .clean import load, drop_null_rows, coerce_numbers, dedupe, sample, filter_rows, merge_frames, sort_rows, concat_frames, rename_columns, fill_nulls
 from .stats import summary, profile, flag_sparse_columns, drop_const_columns, spread, outlier, categories, top, correlate, hist, render_hist, describe, pivot, group_summary
 
 
@@ -164,6 +164,18 @@ def main(argv=None):
     rn.add_argument("--out", metavar="PATH", default=None,
                     help="write the renamed table to PATH (CSV) instead of printing it")
 
+    fn = sub.add_parser("fill-nulls", help="impute null cells (mean/median/mode/value)")
+    fn.add_argument("file")
+    fn.add_argument("--strategy", default="mean",
+                    choices=["mean", "median", "mode", "value"],
+                    help="imputation strategy (default: mean; 'value' needs --value)")
+    fn.add_argument("--value", default=None,
+                    help="the literal to fill with when --strategy value")
+    fn.add_argument("--columns", nargs="+", default=None, metavar="COL",
+                    help="restrict the fill to these columns (default: every column with nulls)")
+    fn.add_argument("--out", metavar="PATH", default=None,
+                    help="write the filled table to PATH (CSV) instead of printing it")
+
     pv = sub.add_parser("pivot", help="wide-format summary: index x columns -> aggregated values")
     pv.add_argument("file")
     pv.add_argument("--index", required=True, metavar="COL",
@@ -288,6 +300,14 @@ def main(argv=None):
         except KeyError as exc:
             print(f"error: {exc.args[0]}", file=sys.stderr)
             sys.exit(1)
+        _emit(out.to_csv(index=False), args.out)
+    elif args.cmd == "fill-nulls":
+        df = load(args.file)
+        if args.strategy == "value" and args.value is None:
+            print("error: --strategy value needs a --value literal", file=sys.stderr)
+            sys.exit(3)
+        out = fill_nulls(df, strategy=args.strategy, value=args.value,
+                         columns=args.columns)
         _emit(out.to_csv(index=False), args.out)
     elif args.cmd == "rename":
         df = load(args.file)

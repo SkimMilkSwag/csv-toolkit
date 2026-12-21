@@ -241,3 +241,46 @@ def rename_columns(df: pd.DataFrame, renames) -> pd.DataFrame:
             raise ValueError(f"duplicate rename target {new!r}")
         mapping[old] = new
     return df.rename(columns=mapping)
+
+
+def fill_nulls(df: pd.DataFrame, strategy: str = "mean", value=None,
+               columns=None) -> pd.DataFrame:
+    """Fill null cells by a per-column strategy.
+
+    ``strategy`` is one of:
+
+    * ``mean`` / ``median`` — the column's own mean/median (numeric columns
+      only; non-numeric columns are left untouched);
+    * ``mode`` — the column's most frequent value (works on any dtype);
+    * ``value`` — a fixed literal from the ``value`` argument (required when
+      strategy is ``value``; a None value raises ValueError).
+
+    ``columns`` restricts the fill to named columns (default: every column
+    with at least one null). A column whose strategy doesn't apply (e.g.
+    ``mean`` on an all-string column) is skipped, not an error — imputation
+    should degrade gracefully, not crash the run. An unknown strategy raises
+    ``ValueError``. The index is reset on the result, matching :func:`dedupe`.
+    """
+    valid = {"mean", "median", "mode", "value"}
+    if strategy not in valid:
+        raise ValueError(f"unknown strategy {strategy!r} (expected one of {', '.join(sorted(valid))})")
+    if strategy == "value" and value is None:
+        raise ValueError("strategy 'value' needs a value= literal to fill with")
+    targets = [c for c in df.columns
+               if df[c].isnull().any() and (columns is None or c in columns)]
+    out = df.copy()
+    for col in targets:
+        s = out[col]
+        if strategy == "mean":
+            if pd.api.types.is_numeric_dtype(s):
+                out[col] = s.fillna(s.mean())
+        elif strategy == "median":
+            if pd.api.types.is_numeric_dtype(s):
+                out[col] = s.fillna(s.median())
+        elif strategy == "mode":
+            modes = s.mode()
+            if len(modes):
+                out[col] = s.fillna(modes.iloc[0])
+        else:  # value
+            out[col] = s.fillna(value)
+    return out.reset_index(drop=True)
