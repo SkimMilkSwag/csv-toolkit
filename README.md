@@ -12,6 +12,28 @@ wide reshaping (`pivot`), per-group aggregates (`groupby`), schema validation
 (`fill-nulls`), renaming (`rename`), reproducible sampling (`sample`), and
 JSON export (`export-json`).
 
+## Why
+
+Three rules shape the toolkit:
+
+1. **Every command is a library function.** The CLI is a thin wrapper — each
+   subcommand parses arguments, loads the CSV, calls one helper from
+   `csvtool.clean` or `csvtool.stats`, and prints the result. If you can do it
+   from the CLI, you can do it from a notebook with the same call; nothing is
+   locked behind argparse.
+2. **Deterministic output.** Row order after `sort`/`upsert`/`sample`, column
+   order after `pivot`/`concat`, and JSON key order in every report are pinned
+   by tests, so a diff of two runs means something changed — not that the
+   output shuffled.
+3. **Fail loudly, exit honestly.** Unknown columns raise `KeyError` (exit 1),
+   missing predicate values exit 3, bad specs exit 2. No silent coercion of
+   what you didn't ask to coerce; `coerce_numbers` is opt-in because real CSVs
+   carry `$1,234`-style strings that pandas would otherwise read as text.
+
+The pandas dependency is deliberate: the helpers are thin *contracts* over
+pandas operations (join semantics, group aggregates, type inference), not a
+reimplementation of them. The tests pin the contract, not the engine.
+
 ## Install
 
 ```bash
