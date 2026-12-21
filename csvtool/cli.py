@@ -5,7 +5,7 @@ import os
 import sys
 
 from .clean import load, drop_null_rows, coerce_numbers, dedupe, sample, filter_rows, merge_frames, sort_rows, concat_frames, rename_columns, fill_nulls
-from .stats import summary, profile, flag_sparse_columns, drop_const_columns, spread, outlier, categories, top, correlate, hist, render_hist, describe, pivot, group_summary
+from .stats import summary, profile, flag_sparse_columns, drop_const_columns, spread, outlier, categories, top, correlate, hist, render_hist, describe, pivot, group_summary, validate_schema
 
 
 def _emit(payload: str, out: str | None) -> None:
@@ -176,6 +176,15 @@ def main(argv=None):
     fn.add_argument("--out", metavar="PATH", default=None,
                     help="write the filled table to PATH (CSV) instead of printing it")
 
+    va = sub.add_parser("validate", help="check a frame against a schema spec (JSON)")
+    va.add_argument("file")
+    va.add_argument("--spec", required=True, metavar="JSON",
+                    help='schema spec as JSON: {"col": {"type": "int", "min": 0, '
+                         '"max": 100, "allowed": [...], "nullable": false}}')
+    va.add_argument("--out", metavar="PATH", default=None,
+                    help="write the violation report to PATH (.json pretty-prints; "
+                         "other extensions pass through) instead of printing it")
+
     pv = sub.add_parser("pivot", help="wide-format summary: index x columns -> aggregated values")
     pv.add_argument("file")
     pv.add_argument("--index", required=True, metavar="COL",
@@ -301,6 +310,19 @@ def main(argv=None):
             print(f"error: {exc.args[0]}", file=sys.stderr)
             sys.exit(1)
         _emit(out.to_csv(index=False), args.out)
+    elif args.cmd == "validate":
+        df = load(args.file)
+        try:
+            spec = json.loads(args.spec)
+        except json.JSONDecodeError as exc:
+            print(f"error: --spec is not valid JSON: {exc}", file=sys.stderr)
+            sys.exit(2)
+        if not isinstance(spec, dict):
+            print("error: --spec must be a JSON object mapping column -> rules",
+                  file=sys.stderr)
+            sys.exit(2)
+        reports = validate_schema(df, spec)
+        _emit(_json_payload(reports), args.out)
     elif args.cmd == "fill-nulls":
         df = load(args.file)
         if args.strategy == "value" and args.value is None:

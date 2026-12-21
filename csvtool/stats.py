@@ -570,3 +570,59 @@ def group_summary(df: pd.DataFrame, by, values=None, agg: str = "mean") -> dict:
                 entry[col] = round(float(v), 4) if isinstance(v, float) else v
         out[label] = entry
     return out
+
+
+def validate_schema(df: pd.DataFrame, spec: dict) -> list:
+    """Check a frame against a column schema spec; return violation reports.
+
+    ``spec`` maps column names to dicts with optional keys:
+
+    * ``type`` — one of ``int``, ``float``, ``bool``, ``string``, ``date``
+      (the same labels :func:`infer_type` produces). A column whose inferred
+      type differs is reported once (row None) with what it actually is;
+    * ``min`` / ``max`` — numeric bounds (inclusive); values outside are
+      reported with the bound they broke;
+    * ``allowed`` — a list of acceptable values for categorical columns;
+      anything else is reported;
+    * ``nullable`` — when False, null cells are violations.
+
+    Each violation is ``{"column", "row", "value", "reason"}`` — row is the
+    DataFrame's positional index, so the report points straight at the bad
+    cell. A spec column missing from the frame is reported once (row None).
+    An empty spec returns an empty list: nothing to check. Unknown spec keys
+    are ignored (forward compatibility).
+    """
+    reports = []
+    for col, rules in spec.items():
+        if col not in df.columns:
+            reports.append({"column": col, "row": None, "value": None,
+                            "reason": "missing column"})
+            continue
+        s = df[col]
+        want_type = rules.get("type")
+        if want_type is not None:
+            got = infer_type(s)
+            if got != want_type:
+                reports.append({"column": col, "row": None, "value": got,
+                                "reason": f"type is {got!r}, expected {want_type!r}"})
+        if not rules.get("nullable", True):
+            for pos in s[s.isnull()].index:
+                reports.append({"column": col, "row": int(pos), "value": None,
+                                "reason": "null in non-nullable column"})
+        if pd.api.types.is_numeric_dtype(s):
+            lo, hi = rules.get("min"), rules.get("max")
+            if lo is not None:
+                for pos, v in s[s < lo].items():
+                    reports.append({"column": col, "row": int(pos), "value": v,
+                                    "reason": f"below min {lo}"})
+            if hi is not None:
+                for pos, v in s[s > hi].items():
+                    reports.append({"column": col, "row": int(pos), "value": v,
+                                    "reason": f"above max {hi}"})
+        allowed = rules.get("allowed")
+        if allowed is not None:
+            bad = s[~s.isin(allowed) & s.notna()]
+            for pos, v in bad.items():
+                reports.append({"column": col, "row": int(pos), "value": v,
+                                "reason": f"not in allowed {allowed}"})
+    return reports

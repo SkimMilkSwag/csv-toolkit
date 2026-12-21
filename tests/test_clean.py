@@ -4,7 +4,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(__file__)))
 import pytest
 import pandas as pd
 from csvtool.clean import drop_null_rows, coerce_numbers, dedupe, sample, filter_rows, merge_frames, sort_rows, concat_frames, rename_columns, fill_nulls
-from csvtool.stats import profile, infer_type, summary, flag_sparse_columns, drop_const_columns, spread, outlier, categories, top, correlate, describe, pivot, group_summary
+from csvtool.stats import profile, infer_type, summary, flag_sparse_columns, drop_const_columns, spread, outlier, categories, top, correlate, describe, pivot, group_summary, validate_schema
 
 
 def test_drop_null_rows():
@@ -2105,3 +2105,118 @@ def test_fill_nulls_cli_stdin(monkeypatch, capsys):
     main(["fill-nulls", "-"])
     lines = _io_read(capsys).strip().splitlines()
     assert [ln for ln in lines[1:]] == ["5.0", "6.0", "7.0"]
+
+
+# --- validate command (schema spec checks) ------------------------------------
+
+def test_validate_schema_clean_frame():
+    df = pd.DataFrame({"id": [1, 2], "price": [1.0, 2.0]})
+    # infer_type sees [1.0, 2.0] as int-valued floats -> "int"; the spec must
+    # match what the frame actually infers, or the type check fires
+    spec = {"id": {"type": "int"}, "price": {"type": "int", "min": 0, "max": 10}}
+    assert validate_schema(df, spec) == []
+
+
+def test_validate_schema_type_mismatch():
+    df = pd.DataFrame({"id": ["a", "b"]})
+    reports = validate_schema(df, {"id": {"type": "int"}})
+    assert len(reports) == 1
+    r = reports[0]
+    assert r["column"] == "id" and r["row"] is None
+    assert "string" in r["reason"]
+
+
+def test_validate_schema_range_violations():
+    df = pd.DataFrame({"v": [5, -1, 100]})
+    reports = validate_schema(df, {"v": {"min": 0, "max": 50}})
+    rows = {r["row"] for r in reports}
+    assert rows == {1, 2}          # -1 below min, 100 above max
+    reasons = {r["reason"] for r in reports}
+    assert any("below min" in x for x in reasons)
+    assert any("above max" in x for x in reasons)
+
+
+def test_validate_schema_allowed_values():
+    df = pd.DataFrame({"s": ["ok", "weird", "warn"]})
+    reports = validate_schema(df, {"s": {"allowed": ["ok", "warn"]}})
+    assert len(reports) == 1
+    assert reports[0]["row"] == 1 and reports[0]["value"] == "weird"
+
+
+def test_validate_schema_non_nullable():
+    df = pd.DataFrame({"v": [1.0, None]})
+    reports = validate_schema(df, {"v": {"nullable": False}})
+    assert len(reports) == 1 and reports[0]["row"] == 1
+
+
+def test_validate_schema_missing_column():
+    df = pd.DataFrame({"a": [1]})
+    reports = validate_schema(df, {"ghost": {"type": "int"}})
+    assert len(reports) == 1
+    assert reports[0]["reason"] == "missing column" and reports[0]["row"] is None
+
+
+def test_validate_schema_empty_spec():
+    df = pd.DataFrame({"a": [1]})
+    assert validate_schema(df, {}) == []
+
+
+def test_validate_schema_unknown_keys_ignored():
+    df = pd.DataFrame({"v": [1]})
+    # a future key (e.g. "regex") must not crash the check
+    assert validate_schema(df, {"v": {"type": "int", "regex": "^\\d+$"}}) == []
+
+
+def test_validate_cli_json(tmp_path, capsys):
+    from csvtool.cli import main
+    f = tmp_path / "data.csv"
+    f.write_text("id,price\n1,10.5\n2,-1\n")
+    main(["validate", str(f), "--spec", '{"id": {"type": "int"}, "price": {"min": 0}}'])
+    reports = json.loads(_io_read(capsys))
+    assert len(reports) == 1
+    assert reports[0]["column"] == "price" and reports[0]["row"] == 1
+
+
+def test_validate_cli_clean_frame_empty_list(tmp_path, capsys):
+    from csvtool.cli import main
+    f = tmp_path / "data.csv"
+    f.write_text("id\n1\n2\n")
+    main(["validate", str(f), "--spec", '{"id": {"type": "int"}}'])
+    assert json.loads(_io_read(capsys)) == []
+
+
+def test_validate_cli_bad_spec_json_exits_two(tmp_path):
+    from csvtool.cli import main
+    f = tmp_path / "data.csv"
+    f.write_text("a\n1\n")
+    with pytest.raises(SystemExit) as exc:
+        main(["validate", str(f), "--spec", "{not json"])
+    assert exc.value.code == 2
+
+
+def test_validate_cli_spec_not_object_exits_two(tmp_path):
+    from csvtool.cli import main
+    f = tmp_path / "data.csv"
+    f.write_text("a\n1\n")
+    with pytest.raises(SystemExit) as exc:
+        main(["validate", str(f), "--spec", "[1, 2, 3]"])
+    assert exc.value.code == 2
+
+
+def test_validate_cli_out_file(tmp_path):
+    from csvtool.cli import main
+    f = tmp_path / "data.csv"
+    f.write_text("v\n-5\n")
+    dest = tmp_path / "reports" / "violations.json"
+    main(["validate", str(f), "--spec", '{"v": {"min": 0}}', "--out", str(dest)])
+    reports = json.loads(dest.read_text())
+    assert len(reports) == 1 and reports[0]["column"] == "v"
+
+
+def test_validate_cli_stdin(monkeypatch, capsys):
+    import io
+    from csvtool.cli import main
+    monkeypatch.setattr("sys.stdin", io.StringIO("s\nbad\n"))
+    main(["validate", "-", "--spec", '{"s": {"allowed": ["good"]}}'])
+    reports = json.loads(_io_read(capsys))
+    assert len(reports) == 1 and reports[0]["value"] == "bad"
