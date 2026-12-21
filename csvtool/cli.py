@@ -5,7 +5,16 @@ import os
 import sys
 
 from .clean import load, drop_null_rows, coerce_numbers, dedupe, sample, filter_rows, merge_frames, sort_rows, concat_frames, rename_columns, fill_nulls, to_records, diff_frames, sample_rows, head_tail, transpose, melt, flatten_columns, upsert
-from .stats import summary, profile, flag_sparse_columns, drop_const_columns, spread, outlier, categories, top, correlate, hist, render_hist, describe, pivot, group_summary, validate_schema, count_rows, pivot_json, running_total
+from .stats import summary, profile, flag_sparse_columns, drop_const_columns, spread, outlier, categories, top, correlate, hist, render_hist, describe, pivot, group_summary, validate_schema, count_rows, pivot_json, running_total, group_apply, lag_lead
+
+_GROUP_APPLY_FNS = {
+    "range": lambda vs: max(vs) - min(vs),
+    "max-min": lambda vs: max(vs) - min(vs),
+    "spread": lambda vs: max(vs) - min(vs),
+    "first": lambda vs: vs[0],
+    "last": lambda vs: vs[-1],
+    "sum-diff": lambda vs: sum(vs[1:]) - sum(vs[:-1]) if len(vs) > 1 else float("nan"),
+}
 
 
 def _emit(payload: str, out: str | None) -> None:
@@ -280,6 +289,29 @@ def main(argv=None):
     rt.add_argument("--out", metavar="PATH", default=None,
                     help="write the table with the added <value>_running column to PATH (CSV) instead of printing it")
 
+    ga = sub.add_parser("group-apply", help="apply a named function to each group's values")
+    ga.add_argument("file")
+    ga.add_argument("--by", required=True, nargs="+", metavar="COL",
+                    help="group column(s) (composite allowed)")
+    ga.add_argument("--value", required=True, metavar="COL",
+                    help="the numeric column fed to the function")
+    ga.add_argument("--fn", required=True, metavar="NAME",
+                    choices=["range", "max-min", "spread", "first", "last", "sum-diff"],
+                    help="which function to apply (see README for definitions)")
+    ga.add_argument("--out", metavar="PATH", default=None,
+                    help="write the table with the added <value>_applied column to PATH (CSV) instead of printing it")
+
+    ll = sub.add_parser("lag-lead", help="shift a column within groups (look back)")
+    ll.add_argument("file")
+    ll.add_argument("--by", required=True, nargs="+", metavar="COL",
+                    help="group column(s) defining the window (composite allowed)")
+    ll.add_argument("--value", required=True, metavar="COL",
+                    help="the column to shift")
+    ll.add_argument("--periods", type=int, default=1, metavar="N",
+                    help="how many rows back within the group (default: 1; must be >= 1)")
+    ll.add_argument("--out", metavar="PATH", default=None,
+                    help="write the table with the added <value>_lagged column to PATH (CSV) instead of printing it")
+
     pv = sub.add_parser("pivot", help="wide-format summary: index x columns -> aggregated values")
     pv.add_argument("file")
     pv.add_argument("--index", required=True, metavar="COL",
@@ -408,6 +440,25 @@ def main(argv=None):
     elif args.cmd == "flatten":
         df = load(args.file)
         _emit(flatten_columns(df, sep=args.sep).to_csv(index=False), args.out)
+    elif args.cmd == "group-apply":
+        df = load(args.file)
+        try:
+            out = group_apply(df, args.by, args.value, _GROUP_APPLY_FNS[args.fn])
+        except KeyError as exc:
+            print(f"error: {exc.args[0]}", file=sys.stderr)
+            sys.exit(1)
+        _emit(out.to_csv(index=False), args.out)
+    elif args.cmd == "lag-lead":
+        df = load(args.file)
+        try:
+            out = lag_lead(df, args.by, args.value, periods=args.periods)
+        except KeyError as exc:
+            print(f"error: {exc.args[0]}", file=sys.stderr)
+            sys.exit(1)
+        except ValueError as exc:
+            print(f"error: {exc}", file=sys.stderr)
+            sys.exit(2)
+        _emit(out.to_csv(index=False), args.out)
     elif args.cmd == "pivot-json":
         df = load(args.file)
         try:

@@ -4,7 +4,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(__file__)))
 import pytest
 import pandas as pd
 from csvtool.clean import drop_null_rows, coerce_numbers, dedupe, sample, filter_rows, merge_frames, sort_rows, concat_frames, rename_columns, fill_nulls, to_records, diff_frames, sample_rows, head_tail, transpose, melt, flatten_columns, upsert
-from csvtool.stats import profile, infer_type, summary, flag_sparse_columns, drop_const_columns, spread, outlier, categories, top, correlate, describe, pivot, group_summary, validate_schema, count_rows, pivot_json, running_total
+from csvtool.stats import profile, infer_type, summary, flag_sparse_columns, drop_const_columns, spread, outlier, categories, top, correlate, describe, pivot, group_summary, validate_schema, count_rows, pivot_json, running_total, group_apply, lag_lead
 
 
 def test_drop_null_rows():
@@ -3026,3 +3026,143 @@ def test_running_total_cli_unknown_column_exits_one(tmp_path):
     with pytest.raises(SystemExit) as exc:
         main(["running-total", str(f), "--by", "nope", "--value", "v"])
     assert exc.value.code == 1
+
+
+# --- group-apply command (arbitrary function per group) -------------------------
+
+def test_group_apply_scalar_broadcast():
+    df = pd.DataFrame({"g": ["a", "a", "b"], "v": [1, 3, 5]})
+    out = group_apply(df, "g", "v", lambda vs: max(vs) - min(vs))
+    assert list(out["v_applied"]) == [2, 2, 0]
+
+
+def test_group_apply_elementwise_writeback():
+    df = pd.DataFrame({"g": ["a", "a"], "v": [1, 2]})
+    out = group_apply(df, "g", "v", lambda vs: [x * 10 for x in vs])
+    assert list(out["v_applied"]) == [10, 20]
+
+
+def test_group_apply_wrong_length_raises():
+    df = pd.DataFrame({"g": ["a", "a"], "v": [1, 2]})
+    with pytest.raises(ValueError):
+        group_apply(df, "g", "v", lambda vs: [1])
+
+
+def test_group_apply_composite_groups():
+    df = pd.DataFrame({"k1": ["a", "a", "b"], "k2": ["x", "y", "x"], "v": [1, 2, 3]})
+    out = group_apply(df, ["k1", "k2"], "v", lambda vs: sum(vs))
+    assert list(out["v_applied"]) == [1.0, 2.0, 3.0]
+
+
+def test_group_apply_unknown_column_raises():
+    df = pd.DataFrame({"g": ["a"], "v": [1]})
+    with pytest.raises(KeyError):
+        group_apply(df, "nope", "v", lambda vs: vs)
+
+
+def test_group_apply_index_reset():
+    df = pd.DataFrame({"g": ["a"], "v": [1]}).set_axis(pd.Index([5]))
+    out = group_apply(df, "g", "v", lambda vs: vs[0])
+    assert list(out.index) == [0]
+
+
+def test_group_apply_cli_range_fn(tmp_path, capsys):
+    from csvtool.cli import main
+    f = tmp_path / "data.csv"
+    f.write_text("g,v\na,1\na,4\nb,9\n")
+    main(["group-apply", str(f), "--by", "g", "--value", "v", "--fn", "range"])
+    lines = _io_read(capsys).strip().splitlines()
+    assert lines[0] == "g,v,v_applied"
+    assert [ln for ln in lines[1:]] == ["a,1,3", "a,4,3", "b,9,0"]
+
+
+def test_group_apply_cli_first_fn(tmp_path):
+    from csvtool.cli import main
+    f = tmp_path / "data.csv"
+    f.write_text("g,v\na,7\na,8\n")
+    dest = tmp_path / "sub" / "out.csv"
+    main(["group-apply", str(f), "--by", "g", "--value", "v", "--fn", "first",
+          "--out", str(dest)])
+    lines = dest.read_text().strip().splitlines()
+    assert [ln for ln in lines[1:]] == ["a,7,7", "a,8,7"]
+
+
+def test_group_apply_cli_unknown_column_exits_one(tmp_path):
+    from csvtool.cli import main
+    f = tmp_path / "data.csv"
+    f.write_text("g,v\na,1\n")
+    with pytest.raises(SystemExit) as exc:
+        main(["group-apply", str(f), "--by", "nope", "--value", "v", "--fn", "range"])
+    assert exc.value.code == 1
+
+
+# --- lag-lead command (shift within groups) -------------------------------------
+
+def test_lag_lead_basic():
+    df = pd.DataFrame({"g": ["a", "a", "b"], "v": [1, 3, 5]})
+    out = lag_lead(df, "g", "v")
+    assert pd.isna(out.iloc[0]["v_lagged"])       # no previous row in group a
+    assert out.iloc[1]["v_lagged"] == 1           # looks back within the group
+    assert pd.isna(out.iloc[2]["v_lagged"])       # group b has one row
+
+
+def test_lag_lead_periods_two():
+    df = pd.DataFrame({"g": ["a", "a", "a"], "v": [1, 2, 3]})
+    out = lag_lead(df, "g", "v", periods=2)
+    assert pd.isna(out.iloc[0]["v_lagged"])
+    assert pd.isna(out.iloc[1]["v_lagged"])
+    assert out.iloc[2]["v_lagged"] == 1
+
+
+def test_lag_lead_composite_groups():
+    df = pd.DataFrame({"k1": ["a", "a"], "k2": ["x", "y"], "v": [4, 6]})
+    out = lag_lead(df, ["k1", "k2"], "v")
+    assert pd.isna(out.iloc[0]["v_lagged"])
+    assert pd.isna(out.iloc[1]["v_lagged"])       # different groups -> no look-back
+
+
+def test_lag_lead_periods_must_be_positive():
+    df = pd.DataFrame({"g": ["a"], "v": [1]})
+    with pytest.raises(ValueError):
+        lag_lead(df, "g", "v", periods=0)
+
+
+def test_lag_lead_unknown_column_raises():
+    df = pd.DataFrame({"g": ["a"], "v": [1]})
+    with pytest.raises(KeyError):
+        lag_lead(df, "nope", "v")
+
+
+def test_lag_lead_index_reset():
+    df = pd.DataFrame({"g": ["a"], "v": [1]}).set_axis(pd.Index([5]))
+    out = lag_lead(df, "g", "v")
+    assert list(out.index) == [0]
+
+
+def test_lag_lead_cli_prints_table(tmp_path, capsys):
+    from csvtool.cli import main
+    f = tmp_path / "data.csv"
+    f.write_text("g,v\na,1\na,2\n")
+    main(["lag-lead", str(f), "--by", "g", "--value", "v"])
+    lines = _io_read(capsys).strip().splitlines()
+    assert lines[0] == "g,v,v_lagged"
+    assert [ln for ln in lines[1:]] == ["a,1,", "a,2,1"]
+
+
+def test_lag_lead_cli_out_writes_file(tmp_path):
+    from csvtool.cli import main
+    f = tmp_path / "data.csv"
+    f.write_text("g,v\na,9\n")
+    dest = tmp_path / "sub" / "ll.csv"
+    main(["lag-lead", str(f), "--by", "g", "--value", "v", "--out", str(dest)])
+    lines = dest.read_text().strip().splitlines()
+    assert [ln for ln in lines[1:]] == ["a,9,"]
+
+
+def test_lag_lead_cli_bad_periods_exits_two(tmp_path):
+    from csvtool.cli import main
+    f = tmp_path / "data.csv"
+    f.write_text("g,v\na,1\n")
+    with pytest.raises(SystemExit) as exc:
+        main(["lag-lead", str(f), "--by", "g", "--value", "v", "--periods", "0"])
+    assert exc.value.code == 2

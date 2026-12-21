@@ -709,3 +709,81 @@ def running_total(df: pd.DataFrame, by: str, value: str) -> pd.DataFrame:
     # null-aware: where the original value was null, keep it null
     out[value + "_running"] = out["_run"].where(out[value].notna())
     return out.drop(columns=["_run"]).reset_index(drop=True)
+
+
+def group_apply(df: pd.DataFrame, by, value: str, fn) -> pd.DataFrame:
+    """Apply an arbitrary function to each group's values.
+
+    ``by`` names one or more group columns; ``value`` the numeric column fed
+    to ``fn``. Each group's values are passed to ``fn`` as a list (in original
+    row order) and the result is written back to every row of that group in
+    the added column ``<value>_applied`` — so the output table keeps its shape
+    and you can chain further commands on it.
+
+    ``fn`` may return a scalar (broadcast to the group) or a list/tuple whose
+    length matches the group size (element-wise write-back). Any other shape
+    raises ``ValueError`` with the offending type — fail loudly rather than
+    guess. Unknown columns raise ``KeyError``. The index is reset on the
+    result; group order in the output follows first appearance (stable).
+
+    Example::
+
+        group_apply(df, "region", "sales", lambda vs: max(vs) - min(vs))
+        # -> a 'sales_applied' column holding each region's sales range
+    """
+    keys = [by] if isinstance(by, str) else list(by)
+    for col in keys + [value]:
+        if col not in df.columns:
+            raise KeyError(f"column {col!r} missing")
+    out = df.copy().reset_index(drop=True)
+    grp = out[keys].astype(str).agg("|".join, axis=1) if len(keys) > 1 else out[keys[0]].astype(str)
+    applied = pd.Series(index=out.index, dtype="object")
+    for g in grp.unique():                        # first-appearance order
+        mask = grp == g
+        idx = out.index[mask]
+        vals = [out.at[i, value] for i in idx]
+        res = fn(vals)
+        if isinstance(res, (list, tuple)):
+            if len(res) != len(idx):
+                raise ValueError(
+                    f"fn returned {len(res)} values for a group of {len(idx)} rows "
+                    "(return a scalar or one value per row)")
+            for i, v in zip(idx, res):
+                applied.at[i] = v
+        else:
+            for i in idx:
+                applied.at[i] = res
+    out[value + "_applied"] = applied
+    return out.reset_index(drop=True)
+
+
+def lag_lead(df: pd.DataFrame, by, value: str, periods: int = 1) -> pd.DataFrame:
+    """Shift a column within groups: ``lag`` looks back, ``lead`` forward.
+
+    Returns a copy of ``df`` with an added column ``<value>_lagged`` holding
+    ``value`` shifted ``periods`` rows *back* within each ``by``-group (the
+    previous observation), in original row order. Rows whose shift falls off
+    the start/end of their group get NaN — there is no previous/next value to
+    report, and inventing one would hide the edge.
+
+    ``periods`` must be >= 1 (a ``ValueError`` otherwise); negative periods
+    are a caller error, not a silent flip. Composite groups join with ``|``.
+    Unknown columns raise ``KeyError``. The index is reset on the result.
+    """
+    if periods < 1:
+        raise ValueError(f"periods must be >= 1 (got {periods})")
+    keys = [by] if isinstance(by, str) else list(by)
+    for col in keys + [value]:
+        if col not in df.columns:
+            raise KeyError(f"column {col!r} missing")
+    out = df.copy().reset_index(drop=True)
+    grp = out[keys].astype(str).agg("|".join, axis=1) if len(keys) > 1 else out[keys[0]].astype(str)
+    lagged = pd.Series(index=out.index, dtype="object")
+    for g in grp.unique():                        # first-appearance order
+        mask = grp == g
+        idx = list(out.index[mask])
+        for pos, i in enumerate(idx):
+            src = pos - periods                   # look back within the group
+            lagged.at[i] = out.at[idx[src], value] if src >= 0 else float("nan")
+    out[value + "_lagged"] = lagged
+    return out.reset_index(drop=True)
