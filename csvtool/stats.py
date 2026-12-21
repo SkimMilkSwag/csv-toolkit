@@ -626,3 +626,18 @@ def validate_schema(df: pd.DataFrame, spec: dict) -> list:
                 reports.append({"column": col, "row": int(pos), "value": v,
                                 "reason": f"not in allowed {allowed}"})
     return reports
+
+
+def count_rows(df: pd.DataFrame) -> dict:
+    """Row count plus per-column non-null counts, as a JSON-friendly dict.
+
+    The shape is ``{"rows": N, "columns": {col: non_null_count}}`` — the
+    quick "how much data is actually here" report. Non-null counts skip NaN
+    cells (pandas' ``count`` semantics), so a column that is half null
+    reports half its rows. An empty frame reports ``rows: 0`` with every
+    column at 0.
+    """
+    return {
+        "rows": int(len(df)),
+        "columns": {col: int(df[col].count()) for col in df.columns},
+    }

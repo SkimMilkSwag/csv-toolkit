@@ -4,7 +4,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(__file__)))
 import pytest
 import pandas as pd
 from csvtool.clean import drop_null_rows, coerce_numbers, dedupe, sample, filter_rows, merge_frames, sort_rows, concat_frames, rename_columns, fill_nulls, to_records, diff_frames, sample_rows, head_tail
-from csvtool.stats import profile, infer_type, summary, flag_sparse_columns, drop_const_columns, spread, outlier, categories, top, correlate, describe, pivot, group_summary, validate_schema
+from csvtool.stats import profile, infer_type, summary, flag_sparse_columns, drop_const_columns, spread, outlier, categories, top, correlate, describe, pivot, group_summary, validate_schema, count_rows
 
 
 def test_drop_null_rows():
@@ -2535,3 +2535,52 @@ def test_head_tail_cli_stdin(monkeypatch, capsys):
     main(["head-tail", "-", "-n", "2"])
     lines = _io_read(capsys).strip().splitlines()
     assert [ln for ln in lines[1:]] == ["0", "1"]
+
+
+# --- count command (row count + per-column non-null counts) --------------------
+
+def test_count_rows_shape():
+    df = pd.DataFrame({"a": [1, None, 3], "b": ["x", "y", None]})
+    out = count_rows(df)
+    assert out["rows"] == 3
+    assert out["columns"] == {"a": 2, "b": 2}   # nulls skipped
+
+
+def test_count_rows_empty_frame():
+    df = pd.DataFrame({"z": []})
+    out = count_rows(df)
+    assert out == {"rows": 0, "columns": {"z": 0}}
+
+
+def test_count_rows_all_null_column():
+    df = pd.DataFrame({"a": [None, None]})
+    assert count_rows(df)["columns"]["a"] == 0
+
+
+def test_count_cli_json(tmp_path, capsys):
+    from csvtool.cli import main
+    f = tmp_path / "data.csv"
+    f.write_text("a,b\n1,x\n,y\n3,\n")
+    main(["count", str(f)])
+    out = json.loads(_io_read(capsys))
+    assert out["rows"] == 3
+    assert out["columns"]["a"] == 2 and out["columns"]["b"] == 2
+
+
+def test_count_cli_out_file(tmp_path):
+    from csvtool.cli import main
+    f = tmp_path / "data.csv"
+    f.write_text("a\n1\n2\n")
+    dest = tmp_path / "reports" / "count.json"
+    main(["count", str(f), "--out", str(dest)])
+    out = json.loads(dest.read_text())
+    assert out["rows"] == 2 and out["columns"]["a"] == 2
+
+
+def test_count_cli_stdin(monkeypatch, capsys):
+    import io
+    from csvtool.cli import main
+    monkeypatch.setattr("sys.stdin", io.StringIO("a,b\n1,x\n,y\n"))
+    main(["count", "-"])
+    out = json.loads(_io_read(capsys))
+    assert out["rows"] == 2 and out["columns"]["a"] == 1

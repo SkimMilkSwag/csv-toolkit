@@ -5,7 +5,7 @@ import os
 import sys
 
 from .clean import load, drop_null_rows, coerce_numbers, dedupe, sample, filter_rows, merge_frames, sort_rows, concat_frames, rename_columns, fill_nulls, to_records, diff_frames, sample_rows, head_tail
-from .stats import summary, profile, flag_sparse_columns, drop_const_columns, spread, outlier, categories, top, correlate, hist, render_hist, describe, pivot, group_summary, validate_schema
+from .stats import summary, profile, flag_sparse_columns, drop_const_columns, spread, outlier, categories, top, correlate, hist, render_hist, describe, pivot, group_summary, validate_schema, count_rows
 
 
 def _emit(payload: str, out: str | None) -> None:
@@ -218,6 +218,12 @@ def main(argv=None):
     hd.add_argument("--out", metavar="PATH", default=None,
                     help="write the slice to PATH (CSV) instead of printing it")
 
+    ct = sub.add_parser("count", help="row count + per-column non-null counts as JSON")
+    ct.add_argument("file")
+    ct.add_argument("--out", metavar="PATH", default=None,
+                    help="write the report to PATH (.json pretty-prints; other "
+                         "extensions pass through) instead of printing it")
+
     pv = sub.add_parser("pivot", help="wide-format summary: index x columns -> aggregated values")
     pv.add_argument("file")
     pv.add_argument("--index", required=True, metavar="COL",
@@ -343,6 +349,9 @@ def main(argv=None):
             print(f"error: {exc.args[0]}", file=sys.stderr)
             sys.exit(1)
         _emit(out.to_csv(index=False), args.out)
+    elif args.cmd == "count":
+        df = load(args.file)
+        _emit(_json_payload(count_rows(df)), args.out)
     elif args.cmd == "head-tail":
         df = load(args.file)
         out = head_tail(df, args.n, tail=args.tail)
