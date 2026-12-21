@@ -5,7 +5,7 @@ import os
 import sys
 
 from .clean import load, drop_null_rows, coerce_numbers, dedupe, sample, filter_rows, merge_frames, sort_rows, concat_frames, rename_columns, fill_nulls, to_records, diff_frames, sample_rows, head_tail, transpose, melt, flatten_columns, upsert
-from .stats import summary, profile, flag_sparse_columns, drop_const_columns, spread, outlier, categories, top, correlate, hist, render_hist, describe, pivot, group_summary, validate_schema, count_rows, pivot_json, running_total, group_apply, lag_lead
+from .stats import summary, profile, flag_sparse_columns, drop_const_columns, spread, outlier, categories, top, correlate, hist, render_hist, describe, pivot, group_summary, validate_schema, count_rows, pivot_json, running_total, group_apply, lag_lead, group_rank, cumprod
 
 _GROUP_APPLY_FNS = {
     "range": lambda vs: max(vs) - min(vs),
@@ -312,6 +312,26 @@ def main(argv=None):
     ll.add_argument("--out", metavar="PATH", default=None,
                     help="write the table with the added <value>_lagged column to PATH (CSV) instead of printing it")
 
+    gr = sub.add_parser("group-rank", help="rank rows within groups by a value")
+    gr.add_argument("file")
+    gr.add_argument("--by", required=True, nargs="+", metavar="COL",
+                    help="group column(s) defining the ranking window (composite allowed)")
+    gr.add_argument("--value", required=True, metavar="COL",
+                    help="the numeric column ranked within each group")
+    gr.add_argument("--descending", action="store_true",
+                    help="rank low-to-high instead of high-to-low (1 = smallest in group)")
+    gr.add_argument("--out", metavar="PATH", default=None,
+                    help="write the table with the added <value>_rank column to PATH (CSV) instead of printing it")
+
+    cp = sub.add_parser("cumprod", help="cumulative product within groups")
+    cp.add_argument("file")
+    cp.add_argument("--by", required=True, nargs="+", metavar="COL",
+                    help="group column(s) defining the window (composite allowed)")
+    cp.add_argument("--value", required=True, metavar="COL",
+                    help="the numeric column to multiply cumulatively (nulls count as 1 in the chain, stay null in the output)")
+    cp.add_argument("--out", metavar="PATH", default=None,
+                    help="write the table with the added <value>_cumprod column to PATH (CSV) instead of printing it")
+
     pv = sub.add_parser("pivot", help="wide-format summary: index x columns -> aggregated values")
     pv.add_argument("file")
     pv.add_argument("--index", required=True, metavar="COL",
@@ -440,6 +460,22 @@ def main(argv=None):
     elif args.cmd == "flatten":
         df = load(args.file)
         _emit(flatten_columns(df, sep=args.sep).to_csv(index=False), args.out)
+    elif args.cmd == "group-rank":
+        df = load(args.file)
+        try:
+            out = group_rank(df, args.by, args.value, descending=args.descending)
+        except KeyError as exc:
+            print(f"error: {exc.args[0]}", file=sys.stderr)
+            sys.exit(1)
+        _emit(out.to_csv(index=False), args.out)
+    elif args.cmd == "cumprod":
+        df = load(args.file)
+        try:
+            out = cumprod(df, args.by, args.value)
+        except KeyError as exc:
+            print(f"error: {exc.args[0]}", file=sys.stderr)
+            sys.exit(1)
+        _emit(out.to_csv(index=False), args.out)
     elif args.cmd == "group-apply":
         df = load(args.file)
         try:

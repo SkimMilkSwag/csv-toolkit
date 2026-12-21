@@ -787,3 +787,81 @@ def lag_lead(df: pd.DataFrame, by, value: str, periods: int = 1) -> pd.DataFrame
             lagged.at[i] = out.at[idx[src], value] if src >= 0 else float("nan")
     out[value + "_lagged"] = lagged
     return out.reset_index(drop=True)
+
+
+def group_rank(df: pd.DataFrame, by, value: str, descending: bool = False) -> pd.DataFrame:
+    """Rank rows within groups by a value column.
+
+    Returns a copy of ``df`` with an added column ``<value>_rank`` holding
+    each row's 1-based rank of ``value`` *within its ``by``-group* — the
+    highest value in a group ranks 1 (or the lowest, with ``descending=True``).
+
+    Ties get the same rank (competition ranking: 1, 1, 3 — no gaps skipped,
+    matching SQL's ``RANK()`` window function). Group order in the output
+    follows first appearance; within a group, rows keep their original order
+    and ties are broken by position (stable). Unknown columns raise
+    ``KeyError``. The index is reset on the result.
+
+    Example::
+
+        group_rank(df, "region", "sales")   # 1 = top seller per region
+    """
+    keys = [by] if isinstance(by, str) else list(by)
+    for col in keys + [value]:
+        if col not in df.columns:
+            raise KeyError(f"column {col!r} missing")
+    out = df.copy().reset_index(drop=True)
+    grp = out[keys].astype(str).agg("|".join, axis=1) if len(keys) > 1 else out[keys[0]].astype(str)
+    ranks = pd.Series(index=out.index, dtype="int64")
+    for g in grp.unique():                        # first-appearance order
+        mask = grp == g
+        idx = list(out.index[mask])
+        vals = [out.at[i, value] for i in idx]
+        # competition ranking: sort by value (desc or asc), tie -> same rank
+        order = sorted(range(len(vals)), key=lambda j: (-vals[j] if not descending else vals[j], j))
+        rank_of = {}
+        prev_val = None
+        prev_rank = 0
+        for pos, j in enumerate(order):
+            v = vals[j]
+            if prev_val is not None and v == prev_val:
+                rank_of[j] = prev_rank            # tie -> same rank as before
+            else:
+                prev_rank = pos + 1
+                rank_of[j] = prev_rank
+            prev_val = v
+        for j, i in enumerate(idx):
+            ranks.at[i] = rank_of[j]
+    out[value + "_rank"] = ranks
+    return out.reset_index(drop=True)
+
+
+def cumprod(df: pd.DataFrame, by, value: str) -> pd.DataFrame:
+    """Cumulative product of a column within groups (the multiplicative twin
+    of :func:`running_total`).
+
+    Returns a copy of ``df`` with an added column ``<value>_cumprod`` holding
+    the running product of ``value`` over rows in ``by``-group order, sorted
+    by group key then original row order (stable). Null values count as 1 for
+    the chain (multiplicative identity — a missing observation doesn't break
+    the product) but stay null in the output column so the caller can see what
+    was missing.
+
+    ``by`` may name one or more columns (composite groups join with ``|``).
+    Unknown columns raise ``KeyError``. The index is reset on the result.
+    """
+    keys = [by] if isinstance(by, str) else list(by)
+    for col in keys + [value]:
+        if col not in df.columns:
+            raise KeyError(f"column {col!r} missing")
+    out = df.copy().reset_index(drop=True)
+    grp = out[keys].astype(str).agg("|".join, axis=1) if len(keys) > 1 else out[keys[0]].astype(str)
+    vals = pd.to_numeric(out[value], errors="coerce").fillna(1.0)
+    result = []
+    for g in grp.unique():                        # group order = first appearance
+        mask = grp == g
+        cum = vals[mask].cumprod()
+        result.append(cum)
+    out["_cp"] = pd.concat(result).sort_index() if len(keys) else vals.cumprod()
+    out[value + "_cumprod"] = out["_cp"].where(out[value].notna())
+    return out.drop(columns=["_cp"]).reset_index(drop=True)

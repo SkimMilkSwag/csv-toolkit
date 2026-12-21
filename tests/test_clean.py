@@ -4,7 +4,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(__file__)))
 import pytest
 import pandas as pd
 from csvtool.clean import drop_null_rows, coerce_numbers, dedupe, sample, filter_rows, merge_frames, sort_rows, concat_frames, rename_columns, fill_nulls, to_records, diff_frames, sample_rows, head_tail, transpose, melt, flatten_columns, upsert
-from csvtool.stats import profile, infer_type, summary, flag_sparse_columns, drop_const_columns, spread, outlier, categories, top, correlate, describe, pivot, group_summary, validate_schema, count_rows, pivot_json, running_total, group_apply, lag_lead
+from csvtool.stats import profile, infer_type, summary, flag_sparse_columns, drop_const_columns, spread, outlier, categories, top, correlate, describe, pivot, group_summary, validate_schema, count_rows, pivot_json, running_total, group_apply, lag_lead, group_rank, cumprod
 
 
 def test_drop_null_rows():
@@ -3166,3 +3166,132 @@ def test_lag_lead_cli_bad_periods_exits_two(tmp_path):
     with pytest.raises(SystemExit) as exc:
         main(["lag-lead", str(f), "--by", "g", "--value", "v", "--periods", "0"])
     assert exc.value.code == 2
+
+
+# --- group-rank command (rank rows within groups) --------------------------------
+
+def test_group_rank_high_to_low_default():
+    df = pd.DataFrame({"g": ["a", "a", "b"], "v": [1, 5, 3]})
+    out = group_rank(df, "g", "v")
+    assert list(out["v_rank"]) == [2, 1, 1]       # 5 is top of group a; 3 top of b
+
+
+def test_group_rank_descending_flag():
+    df = pd.DataFrame({"g": ["a", "a"], "v": [1, 5]})
+    out = group_rank(df, "g", "v", descending=True)
+    assert list(out["v_rank"]) == [1, 2]          # low-to-high: 1 ranks first
+
+
+def test_group_rank_ties_get_same_rank():
+    df = pd.DataFrame({"g": ["a", "a", "a"], "v": [5, 5, 1]})
+    out = group_rank(df, "g", "v")
+    assert list(out["v_rank"]) == [1, 1, 3]       # competition ranking (SQL RANK())
+
+
+def test_group_rank_composite_groups():
+    df = pd.DataFrame({"k1": ["a", "a", "b"], "k2": ["x", "y", "x"], "v": [9, 4, 7]})
+    out = group_rank(df, ["k1", "k2"], "v")
+    assert list(out["v_rank"]) == [1, 1, 1]       # each (k1,k2) ranks alone
+
+
+def test_group_rank_unknown_column_raises():
+    df = pd.DataFrame({"g": ["a"], "v": [1]})
+    with pytest.raises(KeyError):
+        group_rank(df, "nope", "v")
+
+
+def test_group_rank_index_reset():
+    df = pd.DataFrame({"g": ["a"], "v": [1]}).set_axis(pd.Index([5]))
+    out = group_rank(df, "g", "v")
+    assert list(out.index) == [0]
+
+
+def test_group_rank_cli_prints_table(tmp_path, capsys):
+    from csvtool.cli import main
+    f = tmp_path / "data.csv"
+    f.write_text("g,v\na,1\na,9\n")
+    main(["group-rank", str(f), "--by", "g", "--value", "v"])
+    lines = _io_read(capsys).strip().splitlines()
+    assert lines[0] == "g,v,v_rank"
+    assert [ln for ln in lines[1:]] == ["a,1,2", "a,9,1"]
+
+
+def test_group_rank_cli_out_writes_file(tmp_path):
+    from csvtool.cli import main
+    f = tmp_path / "data.csv"
+    f.write_text("g,v\na,4\n")
+    dest = tmp_path / "sub" / "ranked.csv"
+    main(["group-rank", str(f), "--by", "g", "--value", "v", "--out", str(dest)])
+    lines = dest.read_text().strip().splitlines()
+    assert [ln for ln in lines[1:]] == ["a,4,1"]
+
+
+def test_group_rank_cli_unknown_column_exits_one(tmp_path):
+    from csvtool.cli import main
+    f = tmp_path / "data.csv"
+    f.write_text("g,v\na,1\n")
+    with pytest.raises(SystemExit) as exc:
+        main(["group-rank", str(f), "--by", "nope", "--value", "v"])
+    assert exc.value.code == 1
+
+
+# --- cumprod command (cumulative product within groups) --------------------------
+
+def test_cumprod_basic():
+    df = pd.DataFrame({"g": ["a", "a", "b"], "v": [2, 3, 5]})
+    out = cumprod(df, "g", "v")
+    assert list(out["v_cumprod"]) == [2.0, 6.0, 5.0]   # resets per group
+
+
+def test_cumprod_null_stays_null_in_output():
+    df = pd.DataFrame({"g": ["a", "a"], "v": [2.0, float("nan")]})
+    out = cumprod(df, "g", "v")
+    assert out.iloc[0]["v_cumprod"] == 2.0
+    assert pd.isna(out.iloc[1]["v_cumprod"])           # null observation stays visible
+
+
+def test_cumprod_composite_groups():
+    df = pd.DataFrame({"k1": ["a", "a", "b"], "k2": ["x", "y", "x"], "v": [2, 3, 5]})
+    out = cumprod(df, ["k1", "k2"], "v")
+    assert list(out["v_cumprod"]) == [2.0, 3.0, 5.0]
+
+
+def test_cumprod_unknown_column_raises():
+    df = pd.DataFrame({"g": ["a"], "v": [1]})
+    with pytest.raises(KeyError):
+        cumprod(df, "nope", "v")
+
+
+def test_cumprod_index_reset():
+    df = pd.DataFrame({"g": ["a"], "v": [2]}).set_axis(pd.Index([5]))
+    out = cumprod(df, "g", "v")
+    assert list(out.index) == [0]
+
+
+def test_cumprod_cli_prints_table(tmp_path, capsys):
+    from csvtool.cli import main
+    f = tmp_path / "data.csv"
+    f.write_text("g,v\na,2\na,3\n")
+    main(["cumprod", str(f), "--by", "g", "--value", "v"])
+    lines = _io_read(capsys).strip().splitlines()
+    assert lines[0] == "g,v,v_cumprod"
+    assert [ln for ln in lines[1:]] == ["a,2,2", "a,3,6"]
+
+
+def test_cumprod_cli_out_writes_file(tmp_path):
+    from csvtool.cli import main
+    f = tmp_path / "data.csv"
+    f.write_text("g,v\na,5\n")
+    dest = tmp_path / "sub" / "cp.csv"
+    main(["cumprod", str(f), "--by", "g", "--value", "v", "--out", str(dest)])
+    lines = dest.read_text().strip().splitlines()
+    assert [ln for ln in lines[1:]] == ["a,5,5"]
+
+
+def test_cumprod_cli_unknown_column_exits_one(tmp_path):
+    from csvtool.cli import main
+    f = tmp_path / "data.csv"
+    f.write_text("g,v\na,2\n")
+    with pytest.raises(SystemExit) as exc:
+        main(["cumprod", str(f), "--by", "nope", "--value", "v"])
+    assert exc.value.code == 1
