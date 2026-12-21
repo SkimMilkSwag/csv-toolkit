@@ -4,7 +4,7 @@ import json
 import os
 import sys
 
-from .clean import load, drop_null_rows, coerce_numbers, dedupe, sample, filter_rows, merge_frames
+from .clean import load, drop_null_rows, coerce_numbers, dedupe, sample, filter_rows, merge_frames, sort_rows
 from .stats import summary, profile, flag_sparse_columns, drop_const_columns, spread, outlier, categories, top, correlate, hist, render_hist, describe
 
 
@@ -144,6 +144,15 @@ def main(argv=None):
     fl.add_argument("--out", metavar="PATH", default=None,
                     help="write the filtered table to PATH (CSV) instead of printing it")
 
+    so = sub.add_parser("sort", help="order rows by one or more columns")
+    so.add_argument("file")
+    so.add_argument("--by", required=True, nargs="+", metavar="COL",
+                    help="column(s) to order by (later keys break ties between equal earlier ones)")
+    so.add_argument("--desc", nargs="+", default=[], metavar="COL",
+                    help="sort these key columns descending instead of ascending")
+    so.add_argument("--out", metavar="PATH", default=None,
+                    help="write the sorted table to PATH (CSV) instead of printing it")
+
     mj = sub.add_parser("merge", help="combine two CSVs on a key column (SQL-style join)")
     mj.add_argument("left")
     mj.add_argument("right")
@@ -234,6 +243,15 @@ def main(argv=None):
             sys.exit(3)
         try:
             out = filter_rows(df, args.column, args.op, args.value)
+        except KeyError as exc:
+            print(f"error: {exc.args[0]}", file=sys.stderr)
+            sys.exit(1)
+        _emit(out.to_csv(index=False), args.out)
+    elif args.cmd == "sort":
+        df = load(args.file)
+        orders = [col not in args.desc for col in args.by]
+        try:
+            out = sort_rows(df, args.by, ascending=orders)
         except KeyError as exc:
             print(f"error: {exc.args[0]}", file=sys.stderr)
             sys.exit(1)

@@ -145,3 +145,37 @@ def merge_frames(left: pd.DataFrame, right: pd.DataFrame, on, how: str = "inner"
         raise ValueError(f"unknown how {how!r} (expected one of {', '.join(sorted(valid))})")
     out = left.merge(right, on=keys, how=how, suffixes=suffixes)
     return out.reset_index(drop=True)
+
+
+def sort_rows(df: pd.DataFrame, by, ascending=True) -> pd.DataFrame:
+    """Return ``df`` ordered by one or more columns (a stable multi-key sort).
+
+    ``by`` names the column(s) to order by — a string for a single key, or a
+    list for composite ordering (later keys break ties between equal earlier
+    ones). ``ascending`` is either one bool (every key sorts the same way) or
+    a per-column list of bools (e.g. ``[True, False]``: ascending on the
+    first key, descending on the second — the SQL ``ORDER BY a ASC, b DESC``
+    shape).
+
+    An unknown column raises ``KeyError`` (a typo should not silently produce
+    an unsorted table — same contract as :func:`filter_rows`); a length
+    mismatch between ``by`` and ``ascending`` raises ``ValueError``. Nulls
+    sort last in every direction (pandas' ``na_position='last'``), so a
+    nullable column never buries real values under NaNs. The index is reset
+    on the result, matching :func:`dedupe`.
+    """
+    keys = [by] if isinstance(by, str) else list(by)
+    for col in keys:
+        if col not in df.columns:
+            raise KeyError(f"unknown column {col!r}")
+    if isinstance(ascending, bool):
+        orders = [ascending] * len(keys)
+    else:
+        orders = list(ascending)
+        if len(orders) != len(keys):
+            raise ValueError(
+                f"ascending has {len(orders)} entries but {len(keys)} key column(s)"
+            )
+    out = df.sort_values(keys, ascending=orders, na_position="last",
+                         kind="mergesort")  # mergesort = stable, ties keep input order
+    return out.reset_index(drop=True)

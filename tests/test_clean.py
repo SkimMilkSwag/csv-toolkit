@@ -3,7 +3,7 @@ import os, sys, tempfile
 sys.path.insert(0, os.path.dirname(os.path.dirname(__file__)))
 import pytest
 import pandas as pd
-from csvtool.clean import drop_null_rows, coerce_numbers, dedupe, sample, filter_rows, merge_frames
+from csvtool.clean import drop_null_rows, coerce_numbers, dedupe, sample, filter_rows, merge_frames, sort_rows
 from csvtool.stats import profile, infer_type, summary, flag_sparse_columns, drop_const_columns, spread, outlier, categories, top, correlate, describe
 
 
@@ -1520,3 +1520,103 @@ def _tmp_right(capsys):
     with os.fdopen(fd, "w") as f:
         f.write("id,v\n1,x\n")
     return path
+
+
+# --- sort command (order rows by one or more columns) -------------------------
+
+def test_sort_rows_single_key():
+    df = pd.DataFrame({"name": ["c", "a", "b"], "v": [3, 1, 2]})
+    out = sort_rows(df, "v")
+    assert list(out["name"]) == ["a", "b", "c"]
+    # index reset: the result is a fresh table
+    assert list(out.index) == [0, 1, 2]
+
+
+def test_sort_rows_composite_keys_tie_break():
+    df = pd.DataFrame({"g": ["b", "a", "b"], "n": [2, 2, 1]})
+    out = sort_rows(df, ["g", "n"])
+    # g ascending first; within equal g, n breaks the tie
+    assert list(out["g"]) == ["a", "b", "b"]
+    assert list(out["n"]) == [2, 1, 2]
+
+
+def test_sort_rows_mixed_directions():
+    df = pd.DataFrame({"g": ["b", "a", "b"], "n": [2, 2, 1]})
+    out = sort_rows(df, ["g", "n"], ascending=[True, False])
+    # g asc, n desc within each group
+    assert list(out["g"]) == ["a", "b", "b"]
+    assert list(out["n"]) == [2, 2, 1]
+
+
+def test_sort_rows_nulls_last():
+    df = pd.DataFrame({"v": [2.0, None, 1.0]})
+    out = sort_rows(df, "v")
+    assert list(out["v"][:2]) == [1.0, 2.0]
+    assert pd.isna(out.iloc[2]["v"])
+
+
+def test_sort_rows_stable_ties():
+    """Equal keys keep their input order (mergesort stability) — two rows
+    with the same key never swap."""
+    df = pd.DataFrame({"k": [1, 1, 1], "tag": ["first", "second", "third"]})
+    out = sort_rows(df, "k")
+    assert list(out["tag"]) == ["first", "second", "third"]
+
+
+def test_sort_rows_unknown_column_raises():
+    df = pd.DataFrame({"a": [1]})
+    with pytest.raises(KeyError):
+        sort_rows(df, "nope")
+
+
+def test_sort_rows_ascending_length_mismatch_raises():
+    df = pd.DataFrame({"a": [1], "b": [2]})
+    with pytest.raises(ValueError):
+        sort_rows(df, ["a", "b"], ascending=[True])  # 1 order for 2 keys
+
+
+def test_sort_cli_prints_table(tmp_path, capsys):
+    from csvtool.cli import main
+    f = tmp_path / "data.csv"
+    f.write_text("name,age\nalice,30\nbob,25\ncarol,30\n")
+    main(["sort", str(f), "--by", "age"])
+    lines = _io_read(capsys).strip().splitlines()
+    assert lines[0] == "name,age"
+    assert [ln for ln in lines[1:]] == ["bob,25", "alice,30", "carol,30"]
+
+
+def test_sort_cli_desc_flag(tmp_path, capsys):
+    from csvtool.cli import main
+    f = tmp_path / "data.csv"
+    f.write_text("name,age\nalice,30\nbob,25\n")
+    main(["sort", str(f), "--by", "age", "--desc", "age"])
+    lines = _io_read(capsys).strip().splitlines()
+    assert [ln for ln in lines[1:]] == ["alice,30", "bob,25"]
+
+
+def test_sort_cli_out_writes_file(tmp_path):
+    from csvtool.cli import main
+    f = tmp_path / "data.csv"
+    f.write_text("v\n3\n1\n2\n")
+    dest = tmp_path / "sub" / "sorted.csv"
+    main(["sort", str(f), "--by", "v", "--out", str(dest)])
+    lines = dest.read_text().strip().splitlines()
+    assert [ln for ln in lines[1:]] == ["1", "2", "3"]
+
+
+def test_sort_cli_unknown_column_exits_one(tmp_path):
+    from csvtool.cli import main
+    f = tmp_path / "data.csv"
+    f.write_text("a\n1\n")
+    with pytest.raises(SystemExit) as exc:
+        main(["sort", str(f), "--by", "missing"])
+    assert exc.value.code == 1
+
+
+def test_sort_cli_stdin_input(monkeypatch, capsys):
+    import io
+    from csvtool.cli import main
+    monkeypatch.setattr("sys.stdin", io.StringIO("v\n3\n1\n2\n"))
+    main(["sort", "-", "--by", "v"])
+    lines = _io_read(capsys).strip().splitlines()
+    assert [ln for ln in lines[1:]] == ["1", "2", "3"]
