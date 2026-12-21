@@ -20,6 +20,42 @@ pip install -e .
 
 ## Usage (CLI)
 
+### Command index
+
+| command | what it does |
+|---|---|
+| `summary` | compact per-column summary as JSON (count, nulls, dtype, mean/min/max) |
+| `profile` | per-column type inference + null rate + cardinality |
+| `flag-nulls` | flag columns above a null-rate threshold with drop/impute suggestions |
+| `dedupe` | remove duplicate rows (whole-row or by `--subset` columns) |
+| `spread` | per-numeric-column min/q25/median/q75/max as JSON |
+| `outlier` | per-numeric-column Tukey IQR outlier report as JSON |
+| `correlate` | pairwise Pearson correlations for numeric columns as JSON |
+| `categories` | sorted unique values of a column as JSON |
+| `top` | top-N most frequent values of a column with counts |
+| `hist` | per-numeric-column ASCII histogram (fixed-width bins) |
+| `filter` | keep rows where a column compares against a value |
+| `merge` | combine two CSVs on a key column (SQL-style join) |
+| `sort` | order rows by one or more columns (`--desc` per key) |
+| `concat` | stack CSVs row-wise (UNION ALL shape) |
+| `pivot` | wide-format summary: index x columns -> aggregated values |
+| `groupby` | per-group aggregates as JSON |
+| `rename` | rename columns with OLD=NEW pairs |
+| `fill-nulls` | impute null cells (mean/median/mode/value) |
+| `validate` | check a frame against a JSON schema spec |
+| `export-json` | whole table as JSON records (one dict per row) |
+| `diff` | row-level changes between two versions of a table |
+| `sample` | random row subset (reproducible with `--seed`) |
+| `head-tail` | first/last N rows of a table |
+| `count` | row count + per-column non-null counts as JSON |
+| `describe` | per-numeric-column count/mean/std/min/quartiles/max as JSON |
+
+Most commands accept `--out PATH` to file the result instead of printing it
+(`.json` pretty-prints; other extensions pass through), and every file
+argument accepts `-` to read from stdin.
+
+### Examples
+
 ```bash
 csvtool summary data.csv
 csvtool summary data.csv --max-null-frac 0.3
@@ -146,6 +182,21 @@ csvtool validate data.csv --spec '{"id": {"type": "int"}, "price": {"min": 0}}'
 # scalars unwrap to Python types) — the export shape for APIs and notebooks.
 csvtool export-json data.csv
 csvtool export-json data.csv --out reports/records.json
+
+# Row-level changes between two versions of a table (keyed diff): added /
+# removed / changed sections, composite keys allowed.
+csvtool diff before.csv after.csv --on id
+
+# Random row subset, reproducible: the same --seed on the same file always
+# yields the same sample (drawn rows keep their original file order).
+csvtool sample data.csv -n 100 --seed 42
+
+# First/last N rows (--tail shows the last n instead of the first; default n=5)
+csvtool head-tail data.csv -n 5
+csvtool head-tail data.csv -n 3 --tail
+
+# Row count + per-column non-null counts as JSON (nulls skipped)
+csvtool count data.csv
 ```
 
 ## Usage (library)
