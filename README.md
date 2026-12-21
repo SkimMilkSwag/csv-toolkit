@@ -275,6 +275,39 @@ helper's output is always a fresh table you can chain into the next one. The
 report helpers (`stats.py`) return JSON-serialisable dicts/lists — the CLI
 just pretty-prints them.
 
+## Recipes
+
+End-to-end pipelines showing commands chaining (each is a one-liner on the CLI):
+
+**1. Clean → profile → export.** Drop mostly-null rows, coerce `$1,234`-style
+strings to numbers, dedupe, then write a JSON records file for an API:
+
+```bash
+csvtool summary data.csv --max-null-frac 0.5      # see what you're dealing with
+csvtool filter data.csv --column price --op ">" 10 --out cheap.csv
+csvtool export-json cheap.csv --out reports/records.json
+```
+
+**2. Per-region sales review.** Rank sellers within each region, keep only
+regions whose total crosses a threshold, then pivot the survivors wide:
+
+```bash
+csvtool group-rank sales.csv --by region --value amount          # 1 = top seller
+csvtool group-filter sales.csv --by region --value amount \
+    --agg sum --threshold 1000 --out big-regions.csv             # regions >= 1000
+csvtool pivot big-regions.csv --index region --columns quarter \
+    --values amount --agg sum                                     # wide summary
+```
+
+**3. Version diff → repair.** Diff two table versions, fill the nulls that
+appeared, and validate the result against a schema spec:
+
+```bash
+csvtool diff v1.csv v2.csv --on id                # added/removed/changed rows
+csvtool fill-nulls v2.csv --strategy median --out repaired.csv
+csvtool validate repaired.csv --spec '{"price": {"type": "float", "min": 0}}'
+```
+
 ## Changelog
 
 Command milestones, newest first:
