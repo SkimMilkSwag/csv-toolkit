@@ -517,3 +517,56 @@ def pivot(df: pd.DataFrame, index: str, columns: str, values: str,
     out.columns = sorted(out.columns, key=str)
     out.index.name = index
     return out
+
+
+def group_summary(df: pd.DataFrame, by, values=None, agg: str = "mean") -> dict:
+    """Per-group aggregates as a JSON-friendly dict.
+
+    ``by`` names the grouping column(s) (string or list); ``values`` names
+    the numeric column(s) to aggregate (default: every numeric column).
+    ``agg`` is one of pandas' aggregation names — ``mean`` (default),
+    ``sum``, ``count``, ``min``, ``max``, ``first``, ``last``.
+
+    The result maps each group key (a string for one grouping column, a
+    tuple-joined string for composite keys) to ``{column: value}`` — the same
+    shape :func:`summary` produces per column, so the CLI can pretty-print it
+    directly. Groups with no rows for an aggregated column are omitted from
+    that group's entry rather than reported as NaN (JSON has no NaN).
+
+    An unknown grouping or values column raises ``KeyError``; an unknown
+    ``agg`` raises ``ValueError``.
+    """
+    keys = [by] if isinstance(by, str) else list(by)
+    for col in keys:
+        if col not in df.columns:
+            raise KeyError(f"unknown grouping column {col!r}")
+    valid = {"mean", "sum", "count", "min", "max", "first", "last"}
+    if agg not in valid:
+        raise ValueError(f"unknown agg {agg!r} (expected one of {', '.join(sorted(valid))})")
+    if values is None:
+        values = [c for c in df.columns
+                  if pd.api.types.is_numeric_dtype(df[c]) and c not in keys]
+    else:
+        values = [values] if isinstance(values, str) else list(values)
+        for col in values:
+            if col not in df.columns:
+                raise KeyError(f"unknown values column {col!r}")
+    grouped = df.groupby(keys, sort=True)
+    out = {}
+    for key, sub in grouped:
+        label = key if isinstance(key, str) else "|".join(str(k) for k in key)
+        entry = {}
+        for col in values:
+            # first/last are positional on a plain Series (NDFrame.first only
+            # supports DatetimeIndex), so take them by position instead.
+            if agg == "first":
+                val = sub[col].iloc[0]
+            elif agg == "last":
+                val = sub[col].iloc[-1]
+            else:
+                val = getattr(sub[col], agg)()
+            v = val.item() if hasattr(val, "item") else val
+            if v is not None and not (isinstance(v, float) and math.isnan(v)):
+                entry[col] = round(float(v), 4) if isinstance(v, float) else v
+        out[label] = entry
+    return out

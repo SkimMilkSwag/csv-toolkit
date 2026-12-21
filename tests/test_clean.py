@@ -4,7 +4,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(__file__)))
 import pytest
 import pandas as pd
 from csvtool.clean import drop_null_rows, coerce_numbers, dedupe, sample, filter_rows, merge_frames, sort_rows, concat_frames
-from csvtool.stats import profile, infer_type, summary, flag_sparse_columns, drop_const_columns, spread, outlier, categories, top, correlate, describe, pivot
+from csvtool.stats import profile, infer_type, summary, flag_sparse_columns, drop_const_columns, spread, outlier, categories, top, correlate, describe, pivot, group_summary
 
 
 def test_drop_null_rows():
@@ -1817,3 +1817,110 @@ def test_pivot_cli_stdin(monkeypatch, capsys):
     main(["pivot", "-", "--index", "g", "--columns", "c", "--values", "v"])
     lines = _io_read(capsys).strip().splitlines()
     assert [ln for ln in lines[1:]] == ["a,5"]
+
+
+# --- groupby command (per-group aggregates as JSON) ---------------------------
+
+def test_group_summary_mean_default():
+    df = pd.DataFrame({"region": ["n", "s", "n"], "sales": [10, 20, 15]})
+    out = group_summary(df, "region")
+    assert out["n"]["sales"] == 12.5     # mean of 10 and 15
+    assert out["s"]["sales"] == 20.0
+
+
+def test_group_summary_all_aggs():
+    df = pd.DataFrame({"g": ["a", "a", "b"], "v": [1, 3, 10]})
+    assert group_summary(df, "g", agg="sum")["a"]["v"] == 4
+    assert group_summary(df, "g", agg="count")["a"]["v"] == 2
+    assert group_summary(df, "g", agg="min")["a"]["v"] == 1
+    assert group_summary(df, "g", agg="max")["b"]["v"] == 10
+    assert group_summary(df, "g", agg="first")["a"]["v"] == 1
+    assert group_summary(df, "g", agg="last")["a"]["v"] == 3
+
+
+def test_group_summary_composite_keys():
+    df = pd.DataFrame({"region": ["n", "n", "s"], "q": ["Q1", "Q2", "Q1"],
+                       "sales": [10, 15, 20]})
+    out = group_summary(df, ["region", "q"])
+    assert out["n|Q1"]["sales"] == 10.0
+    assert out["n|Q2"]["sales"] == 15.0
+    assert out["s|Q1"]["sales"] == 20.0
+
+
+def test_group_summary_values_restriction():
+    df = pd.DataFrame({"g": ["a", "a"], "v": [1, 2], "w": [3, 4]})
+    out = group_summary(df, "g", values=["v"])
+    assert set(out["a"].keys()) == {"v"}      # w omitted
+
+
+def test_group_summary_skips_non_numeric_values():
+    """Default values = every numeric column; string columns never appear."""
+    df = pd.DataFrame({"g": ["a", "a"], "v": [1, 2], "name": ["x", "y"]})
+    out = group_summary(df, "g")
+    assert set(out["a"].keys()) == {"v"}
+
+
+def test_group_summary_unknown_column_raises():
+    df = pd.DataFrame({"g": ["a"], "v": [1]})
+    with pytest.raises(KeyError):
+        group_summary(df, "nope")
+    with pytest.raises(KeyError):
+        group_summary(df, "g", values=["nope"])
+
+
+def test_group_summary_unknown_agg_raises():
+    df = pd.DataFrame({"g": ["a"], "v": [1]})
+    with pytest.raises(ValueError):
+        group_summary(df, "g", agg="median")
+
+
+def test_group_summary_rounds_floats():
+    df = pd.DataFrame({"g": ["a", "a"], "v": [1.0, 2.0]})
+    out = group_summary(df, "g")
+    assert out["a"]["v"] == 1.5   # rounded to 4 dp by the helper
+
+
+def test_groupby_cli_json(tmp_path, capsys):
+    from csvtool.cli import main
+    f = tmp_path / "data.csv"
+    f.write_text("region,sales\nn,10\ns,20\nn,15\n")
+    main(["groupby", str(f), "--by", "region"])
+    out = json.loads(_io_read(capsys))
+    assert out["n"]["sales"] == 12.5 and out["s"]["sales"] == 20.0
+
+
+def test_groupby_cli_agg_flag(tmp_path, capsys):
+    from csvtool.cli import main
+    f = tmp_path / "data.csv"
+    f.write_text("g,v\na,1\na,3\n")
+    main(["groupby", str(f), "--by", "g", "--agg", "sum"])
+    out = json.loads(_io_read(capsys))
+    assert out["a"]["v"] == 4
+
+
+def test_groupby_cli_out_file(tmp_path):
+    from csvtool.cli import main
+    f = tmp_path / "data.csv"
+    f.write_text("g,v\na,5\n")
+    dest = tmp_path / "reports" / "groups.json"
+    main(["groupby", str(f), "--by", "g", "--out", str(dest)])
+    out = json.loads(dest.read_text())
+    assert out["a"]["v"] == 5.0
+
+
+def test_groupby_cli_unknown_column_exits_one(tmp_path):
+    from csvtool.cli import main
+    f = tmp_path / "data.csv"
+    f.write_text("g,v\na,1\n")
+    with pytest.raises(SystemExit) as exc:
+        main(["groupby", str(f), "--by", "missing"])
+    assert exc.value.code == 1
+
+
+def test_groupby_cli_stdin(monkeypatch, capsys):
+    import io
+    from csvtool.cli import main
+    monkeypatch.setattr("sys.stdin", io.StringIO("g,v\na,2\na,4\n"))
+    main(["groupby", "-", "--by", "g"])
+    out = json.loads(_io_read(capsys))
+    assert out["a"]["v"] == 3.0
