@@ -91,18 +91,60 @@ csvtool filter data.csv --column qty --op '<' 5 --out small.csv
 csvtool merge left.csv right.csv --on id
 csvtool merge left.csv right.csv --on id --how left --out merged.csv
 csvtool merge a.csv b.csv --on region date    # composite key
+
+# Order rows by one or more columns. --by names the key column(s) (later keys
+# break ties between equal earlier ones); --desc lists keys to sort descending
+# instead. Ties between equal keys keep input order (stable mergesort); nulls
+# sort last in every direction.
+csvtool sort data.csv --by price
+csvtool sort data.csv --by region price --desc price
+
+# Stack CSVs row-wise (UNION ALL shape). Columns are matched by name; a column
+# missing from one input fills NaN on the other's rows, or --ignore-missing
+# drops it from the schema entirely.
+csvtool concat part1.csv part2.csv
+csvtool concat part1.csv part2.csv --ignore-missing --out stacked.csv
+
+# Wide-format summary: pivot index x columns -> aggregated values. --index is
+# the row key, --columns the column whose distinct values become headers,
+# --values the numeric column aggregated into each cell; --agg picks mean
+# (default), sum, count, min, max, first or last. Missing pairs stay NaN.
+csvtool pivot sales.csv --index region --columns quarter --values amount
+csvtool pivot sales.csv --index region --columns quarter --values amount --agg sum
+
+# Per-group aggregates as JSON. --by names the grouping column(s) (composite
+# keys join with | in the output); --values restricts to named numeric columns
+# (default: every numeric column); --agg picks the aggregation.
+csvtool groupby sales.csv --by region
+csvtool groupby sales.csv --by region --agg sum --out reports/groups.json
+
+# Rename columns with OLD=NEW pairs (column order preserved; a typo'd old name
+# is an error, not a silent no-op).
+csvtool rename data.csv --rename old_id=id old_name=name
+
+# Impute null cells: --strategy mean (default) / median / mode / value. The
+# first three use the column's own statistic (mean/median skip non-numeric
+# columns); 'value' fills a fixed literal via --value. --columns restricts the
+# fill to named columns.
+csvtool fill-nulls data.csv
+csvtool fill-nulls data.csv --strategy mode
+csvtool fill-nulls data.csv --strategy value --value 0 --columns qty price
 ```
 
 ## Usage (library)
 
 ```python
-from csvtool.clean import load, drop_null_rows, coerce_numbers, filter_rows, merge_frames
-from csvtool.stats import summary, top_categories, profile
+from csvtool.clean import (load, drop_null_rows, coerce_numbers, filter_rows,
+                           merge_frames, sort_rows, concat_frames, rename_columns,
+                           fill_nulls)
+from csvtool.stats import summary, top_categories, profile, pivot, group_summary
 
 df = load("data.csv")
 df = coerce_numbers(drop_null_rows(df))
 big = filter_rows(df, "price", ">", 10)   # row predicate by column comparison
 joined = merge_frames(df, other, "id")    # SQL-style join on a key column
+ordered = sort_rows(joined, "price")      # multi-key ordering
+wide = pivot(ordered, "region", "quarter", "amount")   # long -> wide summary
 print(summary(big))
 print(top_categories(df, "category"))
 ```
