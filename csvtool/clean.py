@@ -1,5 +1,6 @@
 """CSV cleaning helpers built on pandas."""
 import io
+import math
 import sys
 
 import pandas as pd
@@ -308,3 +309,76 @@ def to_records(df: pd.DataFrame) -> list:
                 rec[col] = v
         out.append(rec)
     return out
+
+
+def diff_frames(before: pd.DataFrame, after: pd.DataFrame, on) -> dict:
+    """Row-level changes between two versions of a table (keyed diff).
+
+    ``on`` names the key column(s) identifying a row in both frames. The
+    result has three sections:
+
+    * ``added`` — keys only in ``after`` (with their after-row cells);
+    * ``removed`` — keys only in ``before`` (with their before-row cells);
+    * ``changed`` — keys in both whose non-key cells differ, as
+      ``{column: {"before": v, "after": v}}`` per differing cell.
+
+    Keys are strings for single-column keys, ``|``-joined for composite keys
+    (the same labelling group_summary uses). Rows whose non-key cells are
+    identical produce no entry — the diff reports changes, not the whole
+    table. Cell values are compared after numpy unwrapping, so 1 and 1.0
+    count as equal; NaN == NaN counts as equal too.
+
+    A key column missing from either frame raises ``KeyError`` (same
+    contract as :func:`filter_rows`).
+    """
+    keys = [on] if isinstance(on, str) else list(on)
+    for col in keys:
+        if col not in before.columns or col not in after.columns:
+            raise KeyError(f"key column {col!r} missing from a frame")
+
+    def key_of(row):
+        vals = tuple(row[k] for k in keys)
+        return "|".join(str(v) for v in vals) if len(vals) > 1 else str(vals[0])
+
+    def unwrap(v):
+        return v.item() if hasattr(v, "item") else v
+
+    before_rows = {key_of(r): r for _, r in before.iterrows()}
+    after_rows = {key_of(r): r for _, r in after.iterrows()}
+
+    added = {k: {c: unwrap(r[c]) for c in after.columns if c not in keys}
+             for k, r in after_rows.items() if k not in before_rows}
+    removed = {k: {c: unwrap(r[c]) for c in before.columns if c not in keys}
+               for k, r in before_rows.items() if k not in after_rows}
+
+    changed = {}
+    for k in before_rows.keys() & after_rows.keys():
+        b, a = before_rows[k], after_rows[k]
+        diffs = {}
+        for col in before.columns:
+            if col in keys:
+                continue
+            bv = unwrap(b[col])
+            if col not in a.index:
+                diffs[col] = {"before": bv, "after": None}
+            else:
+                av = unwrap(a[col])
+                if not _cells_equal(bv, av):
+                    diffs[col] = {"before": bv, "after": av}
+        for col in after.columns:
+            if col in keys or col in before.columns:
+                continue
+            diffs[col] = {"before": None, "after": unwrap(a[col])}
+        if diffs:
+            changed[k] = diffs
+    return {"added": added, "removed": removed, "changed": changed}
+
+
+def _cells_equal(a, b) -> bool:
+    """Compare two unwrapped cell values; NaN == NaN counts as equal."""
+    if a is None or b is None:
+        return a is None and b is None
+    if isinstance(a, float) and isinstance(b, float):
+        if math.isnan(a) and math.isnan(b):
+            return True
+    return a == b

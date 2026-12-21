@@ -3,7 +3,7 @@ import os, sys, tempfile
 sys.path.insert(0, os.path.dirname(os.path.dirname(__file__)))
 import pytest
 import pandas as pd
-from csvtool.clean import drop_null_rows, coerce_numbers, dedupe, sample, filter_rows, merge_frames, sort_rows, concat_frames, rename_columns, fill_nulls, to_records
+from csvtool.clean import drop_null_rows, coerce_numbers, dedupe, sample, filter_rows, merge_frames, sort_rows, concat_frames, rename_columns, fill_nulls, to_records, diff_frames
 from csvtool.stats import profile, infer_type, summary, flag_sparse_columns, drop_const_columns, spread, outlier, categories, top, correlate, describe, pivot, group_summary, validate_schema
 
 
@@ -2283,3 +2283,105 @@ def test_export_json_cli_empty_file(tmp_path, capsys):
     f.write_text("id,v\n")   # header only, no rows
     main(["export-json", str(f)])
     assert json.loads(_io_read(capsys)) == []
+
+
+# --- diff command (row-level changes between table versions) -------------------
+
+def test_diff_frames_added_removed_changed():
+    b = pd.DataFrame({"id": [1, 2, 3], "v": ["a", "b", "c"]})
+    a = pd.DataFrame({"id": [1, 2, 4], "v": ["a", "B", "d"]})
+    report = diff_frames(b, a, "id")
+    assert report["added"] == {"4": {"v": "d"}}
+    assert report["removed"] == {"3": {"v": "c"}}
+    assert report["changed"] == {"2": {"v": {"before": "b", "after": "B"}}}
+
+
+def test_diff_frames_identical_tables_empty():
+    b = pd.DataFrame({"id": [1, 2], "v": ["a", "b"]})
+    a = pd.DataFrame({"id": [1, 2], "v": ["a", "b"]})
+    report = diff_frames(b, a, "id")
+    assert report == {"added": {}, "removed": {}, "changed": {}}
+
+
+def test_diff_frames_composite_keys():
+    b = pd.DataFrame({"k1": [1, 1], "k2": ["a", "b"], "v": [10, 20]})
+    a = pd.DataFrame({"k1": [1, 1], "k2": ["a", "b"], "v": [11, 20]})
+    report = diff_frames(b, a, ["k1", "k2"])
+    assert report["changed"] == {"1|a": {"v": {"before": 10, "after": 11}}}
+
+
+def test_diff_frames_numeric_equality_across_types():
+    """1 and 1.0 are the same value after numpy unwrapping — no false diff."""
+    b = pd.DataFrame({"id": [1], "v": [1]})
+    a = pd.DataFrame({"id": [1], "v": [1.0]})
+    assert diff_frames(b, a, "id")["changed"] == {}
+
+
+def test_diff_frames_nan_equals_nan():
+    b = pd.DataFrame({"id": [1], "v": [float("nan")]})
+    a = pd.DataFrame({"id": [1], "v": [float("nan")]})
+    assert diff_frames(b, a, "id")["changed"] == {}
+
+
+def test_diff_frames_column_added_to_schema():
+    b = pd.DataFrame({"id": [1], "v": ["a"]})
+    a = pd.DataFrame({"id": [1], "v": ["a"], "extra": ["new"]})
+    report = diff_frames(b, a, "id")
+    assert report["changed"]["1"]["extra"] == {"before": None, "after": "new"}
+
+
+def test_diff_frames_missing_key_raises():
+    b = pd.DataFrame({"id": [1]})
+    a = pd.DataFrame({"sid": [1]})
+    with pytest.raises(KeyError):
+        diff_frames(b, a, "id")
+
+
+def test_diff_cli_prints_report(tmp_path, capsys):
+    from csvtool.cli import main
+    b = tmp_path / "before.csv"
+    a = tmp_path / "after.csv"
+    b.write_text("id,v\n1,a\n2,b\n")
+    a.write_text("id,v\n1,a\n3,c\n")
+    main(["diff", str(b), str(a), "--on", "id"])
+    report = json.loads(_io_read(capsys))
+    assert report["added"] == {"3": {"v": "c"}}
+    assert report["removed"] == {"2": {"v": "b"}}
+    assert report["changed"] == {}
+
+
+def test_diff_cli_out_file(tmp_path):
+    from csvtool.cli import main
+    b = tmp_path / "before.csv"
+    a = tmp_path / "after.csv"
+    b.write_text("id,v\n1,x\n")
+    a.write_text("id,v\n1,y\n")
+    dest = tmp_path / "sub" / "diff.json"
+    main(["diff", str(b), str(a), "--on", "id", "--out", str(dest)])
+    report = json.loads(dest.read_text())
+    assert report["changed"]["1"]["v"] == {"before": "x", "after": "y"}
+
+
+def test_diff_cli_missing_key_exits_one(tmp_path):
+    from csvtool.cli import main
+    b = tmp_path / "before.csv"
+    a = tmp_path / "after.csv"
+    b.write_text("id,v\n1,x\n")
+    a.write_text("sid,v\n1,y\n")
+    with pytest.raises(SystemExit) as exc:
+        main(["diff", str(b), str(a), "--on", "id"])
+    assert exc.value.code == 1
+
+
+def test_diff_cli_stdin_before(monkeypatch, capsys):
+    import io
+    from csvtool.cli import main
+    monkeypatch.setattr("sys.stdin", io.StringIO("id,v\n1,x\n"))
+    a = tmp_path_like = None
+    import tempfile, os
+    fd, path = tempfile.mkstemp(suffix=".csv")
+    with os.fdopen(fd, "w") as f:
+        f.write("id,v\n1,y\n")
+    main(["diff", "-", path, "--on", "id"])
+    report = json.loads(_io_read(capsys))
+    assert report["changed"]["1"]["v"] == {"before": "x", "after": "y"}
