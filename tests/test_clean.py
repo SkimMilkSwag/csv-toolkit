@@ -3,7 +3,7 @@ import os, sys, tempfile
 sys.path.insert(0, os.path.dirname(os.path.dirname(__file__)))
 import pytest
 import pandas as pd
-from csvtool.clean import drop_null_rows, coerce_numbers, dedupe, sample, filter_rows, merge_frames, sort_rows, concat_frames, rename_columns, fill_nulls
+from csvtool.clean import drop_null_rows, coerce_numbers, dedupe, sample, filter_rows, merge_frames, sort_rows, concat_frames, rename_columns, fill_nulls, to_records
 from csvtool.stats import profile, infer_type, summary, flag_sparse_columns, drop_const_columns, spread, outlier, categories, top, correlate, describe, pivot, group_summary, validate_schema
 
 
@@ -2220,3 +2220,66 @@ def test_validate_cli_stdin(monkeypatch, capsys):
     main(["validate", "-", "--spec", '{"s": {"allowed": ["good"]}}'])
     reports = json.loads(_io_read(capsys))
     assert len(reports) == 1 and reports[0]["value"] == "bad"
+
+
+# --- export-json command (whole table as JSON records) -------------------------
+
+def test_to_records_shape():
+    df = pd.DataFrame({"id": [1, 2], "v": [1.5, None]})
+    recs = to_records(df)
+    assert recs == [{"id": 1, "v": 1.5}, {"id": 2, "v": None}]
+
+
+def test_to_records_numpy_scalars_become_python():
+    df = pd.DataFrame({"id": pd.array([1, 2], dtype="int64"),
+                       "v": pd.array([1.5, 2.5], dtype="float64")})
+    recs = to_records(df)
+    # json.dumps must accept them: no numpy types leak through
+    assert json.loads(json.dumps(recs)) == [{"id": 1, "v": 1.5}, {"id": 2, "v": 2.5}]
+
+
+def test_to_records_empty_frame():
+    df = pd.DataFrame({"a": []})
+    assert to_records(df) == []
+
+
+def test_to_records_column_order_follows_schema():
+    df = pd.DataFrame({"b": [1], "a": [2]})
+    recs = to_records(df)
+    assert list(recs[0].keys()) == ["b", "a"]
+
+
+def test_export_json_cli_prints_records(tmp_path, capsys):
+    from csvtool.cli import main
+    f = tmp_path / "data.csv"
+    f.write_text("id,v\n1,1.5\n2,\n")
+    main(["export-json", str(f)])
+    recs = json.loads(_io_read(capsys))
+    assert recs == [{"id": 1, "v": 1.5}, {"id": 2, "v": None}]
+
+
+def test_export_json_cli_out_file(tmp_path):
+    from csvtool.cli import main
+    f = tmp_path / "data.csv"
+    f.write_text("id,v\n7,8\n")
+    dest = tmp_path / "sub" / "records.json"
+    main(["export-json", str(f), "--out", str(dest)])
+    recs = json.loads(dest.read_text())
+    assert recs == [{"id": 7, "v": 8}]
+
+
+def test_export_json_cli_stdin(monkeypatch, capsys):
+    import io
+    from csvtool.cli import main
+    monkeypatch.setattr("sys.stdin", io.StringIO("id,v\n3,4\n"))
+    main(["export-json", "-"])
+    recs = json.loads(_io_read(capsys))
+    assert recs == [{"id": 3, "v": 4}]
+
+
+def test_export_json_cli_empty_file(tmp_path, capsys):
+    from csvtool.cli import main
+    f = tmp_path / "data.csv"
+    f.write_text("id,v\n")   # header only, no rows
+    main(["export-json", str(f)])
+    assert json.loads(_io_read(capsys)) == []

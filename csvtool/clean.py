@@ -284,3 +284,27 @@ def fill_nulls(df: pd.DataFrame, strategy: str = "mean", value=None,
         else:  # value
             out[col] = s.fillna(value)
     return out.reset_index(drop=True)
+
+
+def to_records(df: pd.DataFrame) -> list:
+    """Return the whole table as a list of row dicts (JSON records).
+
+    Each row becomes ``{column: value}`` with numpy scalars converted to
+    their Python equivalents (so ``json.dumps`` accepts the result directly)
+    and null cells rendered as ``None`` (JSON's null). Column order follows
+    the frame's schema. An empty frame returns an empty list — records of
+    nothing is nothing.
+    """
+    out = []
+    for _, row in df.iterrows():
+        rec = {}
+        for col in df.columns:
+            v = row[col]
+            if pd.isna(v):
+                rec[col] = None
+            elif hasattr(v, "item"):
+                rec[col] = v.item()
+            else:
+                rec[col] = v
+        out.append(rec)
+    return out

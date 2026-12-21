@@ -4,7 +4,7 @@ import json
 import os
 import sys
 
-from .clean import load, drop_null_rows, coerce_numbers, dedupe, sample, filter_rows, merge_frames, sort_rows, concat_frames, rename_columns, fill_nulls
+from .clean import load, drop_null_rows, coerce_numbers, dedupe, sample, filter_rows, merge_frames, sort_rows, concat_frames, rename_columns, fill_nulls, to_records
 from .stats import summary, profile, flag_sparse_columns, drop_const_columns, spread, outlier, categories, top, correlate, hist, render_hist, describe, pivot, group_summary, validate_schema
 
 
@@ -185,6 +185,12 @@ def main(argv=None):
                     help="write the violation report to PATH (.json pretty-prints; "
                          "other extensions pass through) instead of printing it")
 
+    ej = sub.add_parser("export-json", help="whole table as JSON records (one dict per row)")
+    ej.add_argument("file")
+    ej.add_argument("--out", metavar="PATH", default=None,
+                    help="write the records to PATH (.json pretty-prints; other "
+                         "extensions pass through) instead of printing it")
+
     pv = sub.add_parser("pivot", help="wide-format summary: index x columns -> aggregated values")
     pv.add_argument("file")
     pv.add_argument("--index", required=True, metavar="COL",
@@ -310,6 +316,9 @@ def main(argv=None):
             print(f"error: {exc.args[0]}", file=sys.stderr)
             sys.exit(1)
         _emit(out.to_csv(index=False), args.out)
+    elif args.cmd == "export-json":
+        df = load(args.file)
+        _emit(_json_payload(to_records(df)), args.out)
     elif args.cmd == "validate":
         df = load(args.file)
         try:
