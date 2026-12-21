@@ -275,6 +275,25 @@ helper's output is always a fresh table you can chain into the next one. The
 report helpers (`stats.py`) return JSON-serialisable dicts/lists — the CLI
 just pretty-prints them.
 
+## Adding a command
+
+The pattern every subcommand follows — keep it and the toolkit stays coherent:
+
+1. **Write the helper** in `csvtool/clean.py` (table shape changes) or
+   `csvtool/stats.py` (reports/JSON). Pure pandas, no argparse, no printing.
+   Guard the inputs: unknown columns raise `KeyError`, bad arguments raise
+   `ValueError`, and reset the index on the result so callers can chain.
+2. **Pin the contract with tests** — one test per guard plus the happy path,
+   and a CLI test per output route (stdout, `--out`, stdin). The tests are the
+   spec; if behaviour changes, the test says so first.
+3. **Wire the CLI**: add an `add_parser` block next to its siblings, import
+   the helper at the top of `cli.py`, and add an `elif args.cmd == ...` branch
+   that loads, calls, and `_emit`s. Map `KeyError` → exit 1, bad arguments →
+   exit 2, missing values → exit 3 (see [Exit codes](#exit-codes)).
+4. **Document it**: one row in the command-index table, one example in the
+   usage block. If the helper has non-obvious semantics (null handling,
+   ordering), say so in the docstring — the README points at the code.
+
 ## Tests
 
 ```bash
